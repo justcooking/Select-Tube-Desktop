@@ -9,12 +9,22 @@ use db::{
     YouTubePlaylist,
 };
 use rusqlite::Connection;
+use rustypipe::client::RustyPipe;
+use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{LogicalSize, Manager, Size, State, WebviewWindow};
 use youtube::{ResolvedChannel, ResolvedPlaylist, ResolvedVideoStream, VideoFeedItem, YtDlpStatus};
 
+struct CachedStream {
+    stream: ResolvedVideoStream,
+    expires_at: Instant,
+}
+
 struct AppState {
     db: Mutex<Connection>,
+    rp: RustyPipe,
+    stream_cache: tokio::sync::Mutex<HashMap<String, CachedStream>>,
 }
 
 #[tauri::command]
@@ -207,37 +217,98 @@ async fn check_yt_dlp() -> Result<YtDlpStatus, String> {
 }
 
 #[tauri::command]
-async fn resolve_channel(input: String) -> Result<ResolvedChannel, String> {
-    youtube::resolve_channel_input(&input).await
+async fn resolve_channel(state: State<'_, AppState>, input: String) -> Result<ResolvedChannel, String> {
+    youtube::resolve_channel_input(&state.rp, &input).await
 }
 
 #[tauri::command]
-async fn search_channels(query: String) -> Result<Vec<ResolvedChannel>, String> {
-    youtube::search_channels(&query).await
+async fn search_channels(state: State<'_, AppState>, query: String) -> Result<Vec<ResolvedChannel>, String> {
+    youtube::search_channels(&state.rp, &query).await
 }
 
 #[tauri::command]
-async fn resolve_playlist(input: String) -> Result<ResolvedPlaylist, String> {
-    youtube::resolve_playlist(&input).await
+async fn resolve_playlist(state: State<'_, AppState>, input: String) -> Result<ResolvedPlaylist, String> {
+    youtube::resolve_playlist(&state.rp, &input).await
+}
+
+async fn get_or_resolve_stream(
+    state: &AppState,
+    video_id: &str,
+) -> Result<ResolvedVideoStream, String> {
+    let vid = video_id.trim().to_string();
+    let now = Instant::now();
+    {
+        let cache = state.stream_cache.lock().await;
+        if let Some(entry) = cache.get(&vid) {
+            if entry.expires_at > now {
+                return Ok(entry.stream.clone());
+            }
+        }
+    }
+
+    let (stream, ttl) = youtube::resolve_video_stream(&state.rp, &vid).await?;
+    let mut cache = state.stream_cache.lock().await;
+    if cache.len() >= 50 {
+        cache.retain(|_, v| v.expires_at > now);
+        if cache.len() >= 50 {
+            cache.clear();
+        }
+    }
+    cache.insert(
+        vid,
+        CachedStream {
+            stream: stream.clone(),
+            expires_at: Instant::now() + ttl.max(Duration::from_secs(60)),
+        },
+    );
+    Ok(stream)
 }
 
 #[tauri::command]
-async fn resolve_video_stream(video_id: String) -> Result<ResolvedVideoStream, String> {
-    youtube::resolve_video_stream(&video_id).await
+async fn resolve_video_stream(
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<ResolvedVideoStream, String> {
+    get_or_resolve_stream(&state, &video_id).await
+}
+
+#[tauri::command]
+async fn prefetch_video_stream(state: State<'_, AppState>, video_id: String) -> Result<(), String> {
+    let _ = get_or_resolve_stream(&state, &video_id).await;
+    Ok(())
 }
 
 #[tauri::command]
 async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem>, String> {
-    let (active_channels, hide_shorts) = {
+    let (active_channels, broken_avatar_ids, hide_shorts) = {
         let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
         let settings = db::load_settings(&conn);
         let now = db::now_ms();
-        let channels = db::list_channels(&conn)?
+        let all = db::list_channels(&conn)?;
+        let broken = all
+            .iter()
+            .filter(|c| {
+                c.thumbnail_url
+                    .as_deref()
+                    .map(|u| u.is_empty() || u.contains("i.ytimg.com") || u.contains("fcrop64"))
+                    .unwrap_or(true)
+            })
+            .map(|c| c.channel_id.clone())
+            .collect::<Vec<_>>();
+        let channels = all
             .into_iter()
             .filter(|c| c.activates_at <= now)
             .collect::<Vec<_>>();
-        (channels, settings.hide_shorts)
+        (channels, broken, settings.hide_shorts)
     };
+
+    let mut avatar_handles = Vec::new();
+    for cid in broken_avatar_ids {
+        avatar_handles.push(tokio::spawn(async move {
+            let url = youtube::fetch_channel_avatar(&cid).await;
+            (cid, url)
+        }));
+    }
 
     let mut handles = Vec::new();
     for ch in active_channels {
@@ -246,6 +317,14 @@ async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem
         handles.push(tokio::spawn(async move {
             youtube::fetch_channel_rss(&cid, &name, hide_shorts).await
         }));
+    }
+
+    for ah in avatar_handles {
+        if let Ok((cid, Some(url))) = ah.await {
+            if let Ok(conn) = state.db.lock() {
+                let _ = db::update_channel_thumbnail(&conn, &cid, &url);
+            }
+        }
     }
 
     let mut all_videos = Vec::new();
@@ -293,6 +372,8 @@ fn main() {
             let conn = db::init_db(&db_path).expect("Failed to initialize SQLite database");
             app.manage(AppState {
                 db: Mutex::new(conn),
+                rp: RustyPipe::new(),
+                stream_cache: tokio::sync::Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -323,6 +404,7 @@ fn main() {
             search_channels,
             resolve_playlist,
             resolve_video_stream,
+            prefetch_video_stream,
             fetch_all_feeds,
             set_pip_mode
         ])

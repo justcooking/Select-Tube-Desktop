@@ -1,3 +1,9 @@
+use rustypipe::client::RustyPipe;
+use rustypipe::model::richtext::ToPlaintext;
+use rustypipe::model::{
+    AudioFormat, ChannelItem, UrlTarget, VideoCodec, VideoFormat, VideoPlayer,
+};
+use rustypipe::param::search_filter::{ItemType, SearchFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -263,8 +269,106 @@ pub async fn fetch_channel_rss(
     Ok(items)
 }
 
+/// Fetches the square channel avatar URL from the channel's YouTube page (`og:image`).
+pub async fn fetch_channel_avatar(channel_id: &str) -> Option<String> {
+    let url = format!("https://www.youtube.com/channel/{}", channel_id.trim());
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+
+    let html = client.get(&url).send().await.ok()?.text().await.ok()?;
+    let marker = "property=\"og:image\" content=\"";
+    let start = html.find(marker)? + marker.len();
+    let end = html[start..].find('"')? + start;
+    let img = html[start..end].trim();
+    if img.contains("yt3.googleusercontent.com") || img.contains("ggpht.com") {
+        Some(img.to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_avatar_from_thumbnails(v: &Value) -> Option<String> {
+    let arr = v.get("thumbnails").and_then(|t| t.as_array())?;
+    // Prefer explicit avatar_uncropped or square avatar (never banner or video thumbnail)
+    if let Some(url) = arr.iter().find_map(|item| {
+        let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        let url = item.get("url").and_then(|u| u.as_str())?;
+        if id == "avatar_uncropped" {
+            return Some(url.to_string());
+        }
+        None
+    }) {
+        return Some(url);
+    }
+    arr.iter().rev().find_map(|item| {
+        let w = item.get("width").and_then(|x| x.as_u64()).unwrap_or(0);
+        let h = item.get("height").and_then(|x| x.as_u64()).unwrap_or(0);
+        let url = item.get("url").and_then(|u| u.as_str())?;
+        if w > 0 && w == h && !url.contains("fcrop64") {
+            Some(url.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 /// Resolves a YouTube channel URL, @handle, UC... ID, or channel search query into metadata.
-pub async fn resolve_channel_input(input: &str) -> Result<ResolvedChannel, String> {
+/// Uses native Rust InnerTube (`rustypipe`) first, falling back to `yt-dlp` on error.
+pub async fn resolve_channel_input(rp: &RustyPipe, input: &str) -> Result<ResolvedChannel, String> {
+    if let Ok(ch) = resolve_channel_input_fast(rp, input).await {
+        return Ok(ch);
+    }
+    resolve_channel_input_yt_dlp(input).await
+}
+
+async fn resolve_channel_input_fast(rp: &RustyPipe, input: &str) -> Result<ResolvedChannel, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a YouTube channel URL, @handle, or UC channel ID.".to_string());
+    }
+
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with('@')
+        || (trimmed.starts_with("UC") && trimmed.len() >= 20)
+    {
+        let target = rp
+            .query()
+            .resolve_string(trimmed, false)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let UrlTarget::Channel { id } = target {
+            let ch = rp
+                .query()
+                .channel_videos(&id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let thumb = ch
+                .avatar
+                .last()
+                .map(|t| t.url.clone())
+                .or_else(|| ch.avatar.first().map(|t| t.url.clone()));
+            return Ok(ResolvedChannel {
+                channel_id: ch.id,
+                name: ch.name,
+                handle: ch.handle,
+                thumbnail_url: thumb,
+            });
+        }
+        return Err("Target did not resolve to a channel".to_string());
+    }
+
+    let results = search_channels_fast(rp, trimmed).await?;
+    results
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No matching channel found".to_string())
+}
+
+async fn resolve_channel_input_yt_dlp(input: &str) -> Result<ResolvedChannel, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err("Enter a YouTube channel URL, @handle, or UC channel ID.".to_string());
@@ -330,16 +434,10 @@ pub async fn resolve_channel_input(input: &str) -> Result<ResolvedChannel, Strin
         .filter(|s| s.starts_with('@'))
         .map(|s| s.to_string());
 
-    let thumbnail_url = v
-        .get("thumbnails")
-        .and_then(|t| t.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .rev()
-                .find_map(|item| item.get("url").and_then(|u| u.as_str()))
-        })
-        .or_else(|| source.get("thumbnail").and_then(|u| u.as_str()))
-        .map(|s| s.to_string());
+    let thumbnail_url = match extract_avatar_from_thumbnails(&v) {
+        Some(url) => Some(url),
+        None => fetch_channel_avatar(&channel_id).await,
+    };
 
     Ok(ResolvedChannel {
         channel_id,
@@ -350,7 +448,46 @@ pub async fn resolve_channel_input(input: &str) -> Result<ResolvedChannel, Strin
 }
 
 /// Intentional channel discovery search (returns unique channels matching a query).
-pub async fn search_channels(query: &str) -> Result<Vec<ResolvedChannel>, String> {
+/// Uses native Rust InnerTube (`rustypipe`) first, falling back to `yt-dlp` on error.
+pub async fn search_channels(rp: &RustyPipe, query: &str) -> Result<Vec<ResolvedChannel>, String> {
+    if let Ok(list) = search_channels_fast(rp, query).await {
+        if !list.is_empty() {
+            return Ok(list);
+        }
+    }
+    search_channels_yt_dlp(query).await
+}
+
+async fn search_channels_fast(rp: &RustyPipe, query: &str) -> Result<Vec<ResolvedChannel>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(vec![]);
+    }
+    let filter = SearchFilter::new().item_type(ItemType::Channel);
+    let res = rp
+        .query()
+        .search_filter::<ChannelItem, _>(trimmed, &filter)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut out = Vec::new();
+    for ch in res.items.items.into_iter().take(12) {
+        let thumb = ch
+            .avatar
+            .last()
+            .map(|t| t.url.clone())
+            .or_else(|| ch.avatar.first().map(|t| t.url.clone()));
+        out.push(ResolvedChannel {
+            channel_id: ch.id,
+            name: ch.name,
+            handle: ch.handle,
+            thumbnail_url: thumb,
+        });
+    }
+    Ok(out)
+}
+
+async fn search_channels_yt_dlp(query: &str) -> Result<Vec<ResolvedChannel>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(vec![]);
@@ -366,7 +503,7 @@ pub async fn search_channels(query: &str) -> Result<Vec<ResolvedChannel>, String
 
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
     let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
+    let mut candidates = Vec::new();
 
     if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
         for item in entries {
@@ -388,28 +525,111 @@ pub async fn search_channels(query: &str) -> Result<Vec<ResolvedChannel>, String
                 .and_then(|x| x.as_str())
                 .filter(|s| s.starts_with('@'))
                 .map(|s| s.to_string());
-            let thumb = item
-                .get("thumbnails")
-                .and_then(|t| t.as_array())
-                .and_then(|a| a.first())
-                .and_then(|x| x.get("url"))
-                .and_then(|u| u.as_str())
-                .map(|s| s.to_string());
 
-            out.push(ResolvedChannel {
-                channel_id: cid,
-                name,
-                handle,
-                thumbnail_url: thumb,
-            });
+            candidates.push((cid, name, handle));
         }
+    }
+
+    let mut avatar_handles = Vec::with_capacity(candidates.len());
+    for (cid, _, _) in &candidates {
+        let cid_clone = cid.clone();
+        avatar_handles.push(tokio::spawn(async move {
+            fetch_channel_avatar(&cid_clone).await
+        }));
+    }
+
+    let mut out = Vec::with_capacity(candidates.len());
+    for ((cid, name, handle), handle_task) in candidates.into_iter().zip(avatar_handles) {
+        let thumb = handle_task.await.ok().flatten();
+        out.push(ResolvedChannel {
+            channel_id: cid,
+            name,
+            handle,
+            thumbnail_url: thumb,
+        });
     }
 
     Ok(out)
 }
 
 /// Resolves a curated YouTube playlist URL or ID into metadata + video entries.
-pub async fn resolve_playlist(input: &str) -> Result<ResolvedPlaylist, String> {
+/// Uses native Rust InnerTube (`rustypipe`) first, falling back to `yt-dlp` on error.
+pub async fn resolve_playlist(rp: &RustyPipe, input: &str) -> Result<ResolvedPlaylist, String> {
+    if let Ok(pl) = resolve_playlist_fast(rp, input).await {
+        return Ok(pl);
+    }
+    resolve_playlist_yt_dlp(input).await
+}
+
+async fn resolve_playlist_fast(rp: &RustyPipe, input: &str) -> Result<ResolvedPlaylist, String> {
+    let trimmed = input.trim();
+    let playlist_id = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        match rp
+            .query()
+            .resolve_string(trimmed, false)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            UrlTarget::Playlist { id } => id,
+            _ => return Err("URL did not resolve to a playlist".to_string()),
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    let pl = rp
+        .query()
+        .playlist(&playlist_id)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let ch_name_default = pl.channel.as_ref().map(|c| c.name.clone());
+    let mut videos = Vec::new();
+    for entry in pl.videos.items {
+        let thumb = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", entry.id);
+        let ch_name = entry
+            .channel
+            .as_ref()
+            .map(|c| c.name.clone())
+            .or_else(|| ch_name_default.clone())
+            .unwrap_or_else(|| "YouTube".to_string());
+        let ch_id = entry
+            .channel
+            .as_ref()
+            .map(|c| c.id.clone())
+            .unwrap_or_default();
+        let published_at = entry
+            .publish_date
+            .map(|d| d.to_string())
+            .unwrap_or_default();
+        videos.push(VideoFeedItem {
+            video_id: entry.id,
+            title: entry.name,
+            channel_name: ch_name,
+            channel_id: ch_id,
+            thumbnail_url: thumb,
+            published_at,
+            duration_seconds: entry.duration.map(|d| d as i64),
+            is_short: entry.is_short,
+        });
+    }
+
+    let thumbnail_url = pl
+        .thumbnail
+        .last()
+        .map(|t| t.url.clone())
+        .or_else(|| videos.first().map(|v| v.thumbnail_url.clone()));
+
+    Ok(ResolvedPlaylist {
+        playlist_id: pl.id,
+        name: pl.name,
+        channel_name: ch_name_default,
+        thumbnail_url,
+        videos,
+    })
+}
+
+async fn resolve_playlist_yt_dlp(input: &str) -> Result<ResolvedPlaylist, String> {
     let trimmed = input.trim();
     let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()
@@ -495,8 +715,164 @@ pub async fn resolve_playlist(input: &str) -> Result<ResolvedPlaylist, String> {
     })
 }
 
-/// Resolves direct playable video/audio stream URLs + chapters for a video ID via yt-dlp.
-pub async fn resolve_video_stream(video_id: &str) -> Result<ResolvedVideoStream, String> {
+/// Resolves direct playable video/audio stream URLs + chapters for a video ID.
+/// Uses native Rust InnerTube (`rustypipe`) first, falling back to `yt-dlp` on error.
+pub async fn resolve_video_stream(
+    rp: &RustyPipe,
+    video_id: &str,
+) -> Result<(ResolvedVideoStream, std::time::Duration), String> {
+    if let Ok(res) = resolve_video_stream_fast(rp, video_id).await {
+        return Ok(res);
+    }
+    let stream = resolve_video_stream_yt_dlp(video_id).await?;
+    Ok((stream, std::time::Duration::from_secs(4 * 3600)))
+}
+
+async fn resolve_video_stream_fast(
+    rp: &RustyPipe,
+    video_id: &str,
+) -> Result<(ResolvedVideoStream, std::time::Duration), String> {
+    let vid = video_id.trim();
+    let q1 = rp.query();
+    let q2 = rp.query();
+    let (player_res, details_res) = tokio::join!(q1.player(vid), q2.video_details(vid));
+    let player: VideoPlayer = player_res.map_err(|e| e.to_string())?;
+    let details_opt = details_res.ok();
+
+    let best_audio_url = player
+        .audio_streams
+        .iter()
+        .filter(|a| !a.url.is_empty() && matches!(a.format, AudioFormat::M4a | AudioFormat::Webm))
+        .max_by_key(|a| {
+            let pref = if matches!(a.format, AudioFormat::M4a) { 1u32 } else { 0u32 };
+            (pref, a.bitrate)
+        })
+        .map(|a| a.url.clone());
+
+    let mut by_height: std::collections::BTreeMap<i64, StreamOption> =
+        std::collections::BTreeMap::new();
+
+    for (is_muxed, vs) in player
+        .video_streams
+        .iter()
+        .map(|s| (true, s))
+        .chain(player.video_only_streams.iter().map(|s| (false, s)))
+    {
+        if vs.url.is_empty() || !vs.drm_systems.is_empty() {
+            continue;
+        }
+        let ext = match vs.format {
+            VideoFormat::Mp4 => "mp4",
+            VideoFormat::Webm => "webm",
+            _ => continue,
+        };
+        let height = vs.height as i64;
+        if !(240..=2160).contains(&height) {
+            continue;
+        }
+        if !is_muxed && best_audio_url.is_none() {
+            continue;
+        }
+        let is_avc = matches!(vs.codec, VideoCodec::Avc1);
+        let candidate = StreamOption {
+            id: vs.itag.to_string(),
+            label: format!("{}p{}", height, if is_muxed { "" } else { " HD" }),
+            height,
+            fps: Some(vs.fps as i64),
+            video_url: vs.url.clone(),
+            audio_url: if is_muxed { None } else { best_audio_url.clone() },
+            is_muxed,
+            ext: ext.to_string(),
+        };
+
+        let replace = match by_height.get(&height) {
+            None => true,
+            Some(existing) => {
+                if candidate.is_muxed && !existing.is_muxed {
+                    true
+                } else if !candidate.is_muxed && existing.is_muxed {
+                    false
+                } else {
+                    is_avc && existing.ext != "mp4"
+                }
+            }
+        };
+        if replace {
+            by_height.insert(height, candidate);
+        }
+    }
+
+    let streams: Vec<StreamOption> = by_height.into_values().rev().collect();
+    if streams.is_empty() {
+        return Err("No playable streams from rustypipe".to_string());
+    }
+
+    let duration_seconds = player.details.duration as f64;
+    let chapters = if let Some(ref det) = details_opt {
+        let chs = &det.chapters;
+        chs.iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let start = c.position as f64;
+                let end = chs
+                    .get(i + 1)
+                    .map(|n| n.position as f64)
+                    .unwrap_or(duration_seconds);
+                VideoChapter {
+                    title: c.name.clone(),
+                    start_seconds: start,
+                    end_seconds: end.max(start),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let thumbnail_url = player
+        .details
+        .thumbnail
+        .last()
+        .map(|t| t.url.clone())
+        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{}/maxresdefault.jpg", vid));
+
+    let upload_date = details_opt
+        .as_ref()
+        .and_then(|d| d.publish_date.map(|dt| dt.date().to_string()));
+    let description = player
+        .details
+        .description
+        .or_else(|| details_opt.as_ref().map(|d| d.description.to_plaintext()));
+
+    // Keep TTL within YouTube's URL/PO-token expiry (capped at 4h with a 5m safety buffer)
+    let ttl_secs = (player.expires_in_seconds as u64)
+        .saturating_sub(300)
+        .clamp(60, 4 * 3600);
+
+    Ok((
+        ResolvedVideoStream {
+            video_id: vid.to_string(),
+            title: player
+                .details
+                .name
+                .unwrap_or_else(|| "Untitled".to_string()),
+            channel_name: player
+                .details
+                .channel_name
+                .unwrap_or_else(|| "Unknown Channel".to_string()),
+            channel_id: player.details.channel_id,
+            thumbnail_url,
+            duration_seconds,
+            upload_date,
+            description,
+            chapters,
+            streams,
+        },
+        std::time::Duration::from_secs(ttl_secs),
+    ))
+}
+
+async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStream, String> {
     let url = format!("https://www.youtube.com/watch?v={}", video_id.trim());
     let raw = run_yt_dlp_json(&["-J", "--no-playlist", "--no-warnings", &url]).await?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;

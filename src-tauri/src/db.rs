@@ -305,6 +305,19 @@ pub fn add_channel(
     })
 }
 
+pub fn update_channel_thumbnail(
+    conn: &Connection,
+    channel_id: &str,
+    thumbnail_url: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE channels SET thumbnail_url = ?2 WHERE channel_id = ?1",
+        params![channel_id, thumbnail_url],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn remove_channel(conn: &Connection, channel_id: &str) -> Result<(), String> {
     conn.execute(
         "DELETE FROM channels WHERE channel_id = ?1",

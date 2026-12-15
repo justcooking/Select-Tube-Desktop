@@ -11,6 +11,8 @@ dist-ssr
 # Rust / Tauri
 src-tauri/target
 src-tauri/gen
+src-tauri/rustypipe_cache.json
+src-tauri/rustypipe_reports/
 
 # OS / Editor
 .DS_Store

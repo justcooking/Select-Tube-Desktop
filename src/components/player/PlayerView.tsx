@@ -146,6 +146,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     };
   }, [video.videoId, defaultQuality, initialPositionSec]);
 
+  // Background pre-fetch of the next video in the queue for instant playback transitions
+  useEffect(() => {
+    const nextId = queue[0]?.videoId;
+    if (!nextId || !resolved || nextId === video.videoId) return;
+    void bridge.prefetchVideoStream(nextId);
+  }, [queue[0]?.videoId, resolved, video.videoId]);
+
   // Apply playback speed & volume to media elements
   useEffect(() => {
     const v = videoRef.current;

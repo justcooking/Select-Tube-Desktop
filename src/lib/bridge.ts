@@ -289,6 +289,12 @@ export const bridge = {
     );
   },
 
+  async prefetchVideoStream(videoId: string): Promise<void> {
+    if (isTauri()) {
+      await invoke<void>("prefetch_video_stream", { videoId }).catch(() => {});
+    }
+  },
+
   async fetchAllFeeds(): Promise<VideoFeedItem[]> {
     if (isTauri()) return invoke<VideoFeedItem[]>("fetch_all_feeds");
     return [];
