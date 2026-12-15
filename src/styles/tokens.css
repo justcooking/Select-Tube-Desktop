@@ -1,0 +1,97 @@
+:root,
+[data-theme="dark"] {
+  /* Cinema-Dark surface ramp (Warm Obsidian — matches Select-Tube Color.kt) */
+  --surface-0: #09090b;
+  --surface-1: #111113;
+  --surface-2: #1c1c20;
+  --surface-3: #27272c;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #ededed;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent: #ededed;
+  --accent-ink: #09090b;
+  --scrim: rgba(9, 9, 11, 0.78);
+  --danger: #e4e4e7;
+  --badge-bg: rgba(9, 9, 11, 0.86);
+}
+
+[data-theme="light"] {
+  /* Warm Parchment monochrome ramp (matches Select-Tube Color.kt LightSurface3 #D3CFC4) */
+  --surface-0: #f5f2eb;
+  --surface-1: #ece8de;
+  --surface-2: #e2ddd0;
+  --surface-3: #d3cfc4;
+  --hairline: rgba(0, 0, 0, 0.08);
+  --hairline-strong: rgba(0, 0, 0, 0.16);
+  --text-primary: #141416;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --accent: #141416;
+  --accent-ink: #f5f2eb;
+  --scrim: rgba(20, 20, 22, 0.72);
+  --danger: #27272a;
+  --badge-bg: rgba(20, 20, 22, 0.86);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--surface-0);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+  font-family: inherit;
+}
+
+button {
+  font-family: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Minimal industrial scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--hairline-strong);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
