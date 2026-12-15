@@ -56,6 +56,14 @@ function ensureShakaPolyfills(): boolean {
   }
 }
 
+function qualityBadge(opt: StreamOption): string | null {
+  const fpsTag = opt.fps && opt.fps >= 50 ? `${opt.fps}fps` : null;
+  if (opt.height >= 2160) return fpsTag ? `4K ${fpsTag}` : "4K";
+  if (opt.height >= 1440) return fpsTag ? `2K ${fpsTag}` : "2K";
+  if (opt.height >= 720) return fpsTag ? `HD ${fpsTag}` : "HD";
+  return fpsTag;
+}
+
 interface PlayerViewProps {
   video: VideoFeedItem;
   queue: VideoFeedItem[];
@@ -103,6 +111,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [resolved, setResolved] = useState<ResolvedVideoStream | null>(null);
   const [selectedStream, setSelectedStream] = useState<StreamOption | null>(null);
   const [dashFailed, setDashFailed] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -143,7 +152,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     hudTimeoutRef.current = window.setTimeout(() => setHudText(null), 900);
   }, []);
 
-  // Build in-memory DASH manifest whenever resolved video data arrives
   const dashManifest = useMemo(() => {
     if (!resolved || dashFailed) return null;
     if (!ensureShakaPolyfills()) return null;
@@ -155,7 +163,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   );
   const useLegacySplitAudio = Boolean(!useDashMode && selectedStream?.audioUrl);
 
-  // Resolve video streams via Rust (rustypipe + yt-dlp fallback) when videoId changes
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -183,18 +190,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         setSelectedStream(match);
         setLoading(false);
       })
-      .catch((err) => {
+      .catch(() => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError("Unable to play this video right now. Please check your connection and try again.");
         setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [video.videoId, defaultQuality, initialPositionSec]);
+  }, [video.videoId, defaultQuality, initialPositionSec, reloadToken]);
 
-  // Background pre-fetch of the next video in the queue for instant playback transitions
   useEffect(() => {
     const nextId = queue[0]?.videoId;
     if (!nextId || !resolved || nextId === video.videoId) return;
@@ -216,7 +222,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     []
   );
 
-  // Mount & load Shaka Player when in DASH mode (single <video> element, native MSE A/V sync)
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!useDashMode || !dashManifest || !videoEl) {
@@ -310,7 +315,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     };
   }, [useDashMode, dashManifest, selectShakaVariantForStream]);
 
-  // Apply playback speed & volume to media elements
   useEffect(() => {
     const v = videoRef.current;
     const a = audioRef.current;
@@ -326,7 +330,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
   }, [speed, volume, muted, useLegacySplitAudio]);
 
-  // Persist watch history every 5 seconds while playing
   const persistProgress = useCallback(() => {
     const v = videoRef.current;
     if (!v || !resolved) return;
@@ -355,7 +358,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => window.clearInterval(id);
   }, [isPlaying, persistProgress]);
 
-  // Sleep timer tick
   useEffect(() => {
     if (sleepTimer.mode !== "duration" || !sleepTimer.endsAtMs) return;
     const id = window.setInterval(() => {
@@ -440,7 +442,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       selectShakaVariantForStream(shakaPlayerRef.current, option);
       setSelectedStream(option);
       setPopover("none");
-      flashHud(`Quality · ${option.label}`);
+      flashHud(`Quality · ${option.height}p`);
       return;
     }
 
@@ -448,7 +450,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     pendingSeekRef.current = resumeAt;
     setSelectedStream(option);
     setPopover("none");
-    flashHud(`Quality · ${option.label}`);
+    flashHud(`Quality · ${option.height}p`);
   };
 
   const toggleFullscreen = useCallback(async () => {
@@ -463,7 +465,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     await bridge.setPipMode(next);
   }, [isPipWindow]);
 
-  // Cleanup PiP or fullscreen when player closes
   useEffect(() => {
     return () => {
       if (isPipWindow) {
@@ -475,7 +476,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     };
   }, [isPipWindow, isFullscreen]);
 
-  // Keyboard shortcuts when player is open (not minimized)
   useEffect(() => {
     if (minimized) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -571,7 +571,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     isFullscreen,
   ]);
 
-  // Media Session API hooks into Windows media keys & lock-screen controls
   useEffect(() => {
     if (!("mediaSession" in navigator) || !resolved) return;
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -625,7 +624,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           isPipWindow ? "pip-window" : ""
         }`}
       >
-        {/* Top bar (hidden in borderless PiP window & fullscreen) */}
         {!isPipWindow && !isFullscreen && (
           <div className="player-topbar">
             <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
@@ -724,14 +722,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   }}
                 >
                   <Loader2 size={24} className="spin" />
-                  <span style={{ fontSize: 12.5 }}>Resolving stream...</span>
+                  <span style={{ fontSize: 12.5 }}>Loading video...</span>
                 </div>
               )}
 
               {error && !loading && (
                 <div
                   style={{
-                    maxWidth: 460,
+                    maxWidth: 420,
                     padding: 20,
                     textAlign: "center",
                     display: "flex",
@@ -742,11 +740,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   }}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>Playback Error</div>
+                  <div style={{ fontSize: 14, fontWeight: 600 }}>Couldn&apos;t play video</div>
                   <div style={{ fontSize: 12.5, color: "#a1a1aa" }}>{error}</div>
-                  <button className="btn btn-sm" onClick={onClose}>
-                    Return to Feed
-                  </button>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setReloadToken((t) => t + 1)}
+                    >
+                      <RotateCcw size={13} /> Retry
+                    </button>
+                    <button className="btn btn-sm" onClick={onClose}>
+                      Return to Feed
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -779,7 +785,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       const v = e.currentTarget;
                       setCurrentTime(v.currentTime);
                       if (v.buffered.length > 0) {
-                        // Pick the buffered range covering currentTime (more accurate under MSE)
                         let bufEnd = v.buffered.end(v.buffered.length - 1);
                         for (let i = 0; i < v.buffered.length; i++) {
                           if (v.currentTime >= v.buffered.start(i) - 0.5 && v.currentTime <= v.buffered.end(i) + 0.5) {
@@ -789,7 +794,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         }
                         setBufferedTime(bufEnd);
                       }
-                      // Only used when falling back to legacy split <video>+<audio>
                       const a = audioRef.current;
                       if (a && useLegacySplitAudio && !v.paused) {
                         const drift = Math.abs(a.currentTime - v.currentTime);
@@ -839,7 +843,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
               {hudText && <div className="gesture-hud mono">{hudText}</div>}
 
-              {/* Zero-recommendation monochrome Ended Overlay */}
               {isEnded && (
                 <div className="ended-overlay" onClick={(e) => e.stopPropagation()}>
                   <div style={{ fontSize: 11, letterSpacing: "0.14em", textTransform: "uppercase", color: "#a1a1aa" }}>
@@ -871,7 +874,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               )}
             </div>
 
-            {/* Popovers */}
             {popover === "speed" && (
               <PlaybackSpeedDial
                 speed={speed}
@@ -883,25 +885,25 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "quality" && resolved && (
-              <div className="player-popover" style={{ width: 220 }}>
+              <div className="player-popover" style={{ width: 200 }}>
                 <div className="panel-title" style={{ marginBottom: 8 }}>
-                  Stream Quality
+                  Video Quality
                 </div>
                 <div className="row-list">
                   {resolved.streams.map((opt) => {
-                    const isDash = Boolean(
-                      dashManifest && dashManifest.videoStreamIds.has(opt.id)
-                    );
+                    const badge = qualityBadge(opt);
                     return (
                       <button
                         key={opt.id}
                         className={`chapter-row ${selectedStream?.id === opt.id ? "active" : ""}`}
                         onClick={() => handleQualitySwitch(opt)}
                       >
-                        <span>{opt.label}</span>
-                        <span className="mono" style={{ fontSize: 11, color: "#a1a1aa" }}>
-                          {isDash ? "DASH" : opt.isMuxed ? "Muxed" : "Split"}
-                        </span>
+                        <span className="mono">{opt.height}p</span>
+                        {badge && (
+                          <span className="mono" style={{ fontSize: 11, color: "#a1a1aa" }}>
+                            {badge}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -982,7 +984,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               </div>
             )}
 
-            {/* Bottom Controls Chrome */}
             {!isPipWindow && (
               <div className="player-controls">
                 <PlayerScrubber
@@ -1033,7 +1034,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     <button
                       className={`ctrl-btn mono ${popover === "speed" ? "active" : ""}`}
                       onClick={() => setPopover((p) => (p === "speed" ? "none" : "speed"))}
-                      title="Hardware Speed Dial (< / >)"
+                      title="Playback Speed (< / >)"
                     >
                       <Gauge size={14} />
                       {speed.toFixed(2)}x
@@ -1042,7 +1043,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     <button
                       className={`ctrl-btn mono ${popover === "quality" ? "active" : ""}`}
                       onClick={() => setPopover((p) => (p === "quality" ? "none" : "quality"))}
-                      title="Stream Quality"
+                      title="Video Quality"
                     >
                       <SlidersHorizontal size={14} />
                       {selectedStream ? `${selectedStream.height}p` : "Auto"}
@@ -1089,7 +1090,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
           </div>
 
-          {/* Side Drawer: Chapters / Queue / Info */}
           {drawerOpen && !isPipWindow && !isFullscreen && (
             <aside className="player-drawer">
               <div className="drawer-tabs">

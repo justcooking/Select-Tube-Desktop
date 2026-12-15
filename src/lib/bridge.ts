@@ -19,7 +19,6 @@ export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-// ── Browser preview localStorage fallback (used only when running `npm run dev` outside Tauri) ──
 const LS_PREFIX = "selecttube_preview_";
 
 function lsRead<T>(key: string, fallback: T): T {
@@ -250,7 +249,7 @@ export const bridge = {
     return {
       available: false,
       version: null,
-      binaryPath: "browser-preview",
+      binaryPath: "",
     };
   },
 
@@ -279,14 +278,12 @@ export const bridge = {
 
   async resolvePlaylist(input: string): Promise<ResolvedPlaylist> {
     if (isTauri()) return invoke<ResolvedPlaylist>("resolve_playlist", { input });
-    throw new Error("Run inside Tauri (`npm run tauri dev`) to fetch live YouTube playlists.");
+    throw new Error("Open the SelectTube desktop app to load playlists.");
   },
 
   async resolveVideoStream(videoId: string): Promise<ResolvedVideoStream> {
     if (isTauri()) return invoke<ResolvedVideoStream>("resolve_video_stream", { videoId });
-    throw new Error(
-      "Live stream resolution runs via Rust + yt-dlp. Launch with `npm run tauri dev`."
-    );
+    throw new Error("Open the SelectTube desktop app to play videos.");
   },
 
   async prefetchVideoStream(videoId: string): Promise<void> {

@@ -19,7 +19,6 @@ import type {
   VideoFeedItem,
   WatchHistoryItem,
   YouTubePlaylist,
-  YtDlpStatus,
 } from "./types";
 import { bridge, isTauri } from "./lib/bridge";
 import { formatPlayerTime, formatRelativeDate } from "./lib/format";
@@ -42,7 +41,6 @@ export const App: React.FC = () => {
     hasPassword: false,
     defaultPlaybackSpeed: 1.0,
   });
-  const [ytDlpStatus, setYtDlpStatus] = useState<YtDlpStatus | null>(null);
   const [tab, setTab] = useState<NavTab>("feed");
 
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -60,7 +58,7 @@ export const App: React.FC = () => {
   const [playerMinimized, setPlayerMinimized] = useState(false);
   const [queue, setQueue] = useState<VideoFeedItem[]>([]);
 
-  // BCrypt unlock modal state
+  // Lock modal state
   const [unlockAction, setUnlockAction] = useState<(() => Promise<void>) | null>(null);
   const [unlockPassword, setUnlockPassword] = useState("");
   const [unlockError, setUnlockError] = useState<string | null>(null);
@@ -118,29 +116,22 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const refreshYtDlp = useCallback(async () => {
-    const status = await bridge.checkYtDlp();
-    setYtDlpStatus(status);
-  }, []);
-
   // Initial load
   useEffect(() => {
     (async () => {
       try {
-        const [s, chs, ytPl, locPl, hist, ytdlp] = await Promise.all([
+        const [s, chs, ytPl, locPl, hist] = await Promise.all([
           bridge.getSettings(),
           bridge.listChannels(),
           bridge.listYouTubePlaylists(),
           bridge.listLocalPlaylists(),
           bridge.listWatchHistory(100),
-          bridge.checkYtDlp(),
         ]);
         setSettings(s);
         setChannels(chs);
         setYoutubePlaylists(ytPl);
         setLocalPlaylists(locPl);
         setHistory(hist);
-        setYtDlpStatus(ytdlp);
         if (s.onboardingCompleted && chs.length > 0) {
           const items = await bridge.fetchAllFeeds();
           setFeed(items);
@@ -321,28 +312,14 @@ export const App: React.FC = () => {
               </button>
             </nav>
 
-            <div className="sidebar-footer">
-              <div className="status-dot-row">
-                <span className={`status-dot ${ytDlpStatus?.sidecarAvailable ? "ok" : ""}`} />
-                <span className="mono">
-                  {ytDlpStatus?.sidecarAvailable
-                    ? `NewPipe :${ytDlpStatus.sidecarPort}`
-                    : "NewPipe not built"}
-                </span>
-              </div>
-              <div className="status-dot-row">
-                <span className={`status-dot ${ytDlpStatus?.available ? "ok" : ""}`} />
-                <span className="mono">
-                  {ytDlpStatus?.available ? `yt-dlp ${ytDlpStatus.version}` : "yt-dlp missing"}
-                </span>
-              </div>
-              {pendingCount > 0 && (
+            {pendingCount > 0 && (
+              <div className="sidebar-footer">
                 <div className="status-dot-row">
                   <Clock size={11} />
                   <span>{pendingCount} channel(s) cooling off</span>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </aside>
 
           <main className="main-pane">
@@ -360,7 +337,7 @@ export const App: React.FC = () => {
                     onClick={refreshFeed}
                     disabled={feedLoading}
                   >
-                    <RefreshCw size={14} />
+                    <RefreshCw size={14} className={feedLoading ? "spin" : ""} />
                     {feedLoading ? "Refreshing..." : "Refresh Feed"}
                   </button>
                 </div>
@@ -392,13 +369,13 @@ export const App: React.FC = () => {
                       {activeChannels.length === 0
                         ? "No active channels yet"
                         : feedLoading
-                        ? "Loading RSS feeds..."
+                        ? "Loading feed..."
                         : "Feed is empty"}
                     </div>
                     <div style={{ fontSize: 12.5, maxWidth: 380 }}>
                       {activeChannels.length === 0
                         ? "Add channels in the Channels tab, or paste any YouTube video URL in the top bar."
-                        : "Click Refresh Feed to fetch the latest uploads directly from YouTube RSS."}
+                        : "Click Refresh Feed to check for the latest uploads."}
                     </div>
                     <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
                       {activeChannels.length === 0 ? (
@@ -511,7 +488,7 @@ export const App: React.FC = () => {
                   <div>
                     <h1 className="page-title">Watch History</h1>
                     <p className="page-subtitle">
-                      Stored locally in SQLite so you can resume right where you left off.
+                      Saved on this device so you can pick up right where you left off.
                     </p>
                   </div>
                   {history.length > 0 && (
@@ -603,9 +580,7 @@ export const App: React.FC = () => {
             {tab === "settings" && (
               <SettingsView
                 settings={settings}
-                ytDlpStatus={ytDlpStatus}
                 onSettingsUpdated={setSettings}
-                onRecheckYtDlp={refreshYtDlp}
                 onDataRestored={async () => {
                   await Promise.all([refreshChannels(), refreshPlaylists(), refreshFeed()]);
                 }}

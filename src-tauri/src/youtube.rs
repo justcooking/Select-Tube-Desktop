@@ -186,25 +186,24 @@ async fn run_yt_dlp_json(args: &[&str]) -> Result<String, String> {
     cmd.args(["--js-runtimes", "node"]);
     cmd.args(args);
     let output = cmd.output().await.map_err(|e| {
-        format!(
-            "Failed to launch yt-dlp ({}). Build the NewPipe sidecar (`npm run build:sidecar`) or install yt-dlp.",
-            e
-        )
+        #[cfg(debug_assertions)]
+        eprintln!("[selecttube] fallback extractor launch failed: {}", e);
+        "Unable to load content right now. Please try again.".to_string()
     })?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "yt-dlp exited with an error".to_string()
-        } else {
-            stderr
-        });
+        #[cfg(debug_assertions)]
+        {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            eprintln!("[selecttube] fallback extractor error: {}", stderr);
+        }
+        return Err("Unable to load content right now. Please try again.".to_string());
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// Fast, zero-API-key RSS fetch directly from YouTube for an active channel.
+/// Fast feed fetch for an active channel.
 pub async fn fetch_channel_rss(
     channel_id: &str,
     fallback_name: &str,
@@ -218,14 +217,15 @@ pub async fn fetch_channel_rss(
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Network error fetching feed: {}", e))?
+        .map_err(|_| "Could not refresh feed. Check your connection.".to_string())?
         .error_for_status()
-        .map_err(|e| format!("YouTube RSS returned error: {}", e))?
+        .map_err(|_| "Could not refresh feed right now.".to_string())?
         .text()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Could not refresh feed right now.".to_string())?;
 
-    let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("XML parse error: {}", e))?;
+    let doc = roxmltree::Document::parse(&xml)
+        .map_err(|_| "Could not refresh feed right now.".to_string())?;
 
     let mut feed_channel_name = fallback_name.to_string();
     if let Some(title_node) = doc
@@ -311,7 +311,7 @@ pub async fn fetch_channel_rss(
 }
 
 /// Unwraps any local `/proxy/image?url=...` wrapper and normalizes a channel avatar URL
-/// to `https://` for clean SQLite storage.
+/// to `https://` for clean database storage.
 pub fn normalize_avatar_url(raw: &str) -> Option<String> {
     let mut candidate = raw.trim().to_string();
     if candidate.starts_with("http://127.0.0.1:") {
@@ -336,8 +336,6 @@ pub fn normalize_avatar_url(raw: &str) -> Option<String> {
     }
 }
 
-/// Fetches the square channel avatar URL via the NewPipeExtractor sidecar first,
-/// falling back to scraping the channel page's `og:image`.
 pub async fn fetch_channel_avatar(sidecar: &SidecarManager, channel_id: &str) -> Option<String> {
     if let Some(port) = sidecar.wait_port().await {
         let url = format!(
@@ -417,15 +415,13 @@ fn extract_avatar_from_thumbnails(v: &Value) -> Option<String> {
     })
 }
 
-/// Resolves a YouTube channel URL, @handle, UC... ID, or search query via NewPipeExtractor sidecar
-/// (with `yt-dlp` fallback).
 pub async fn resolve_channel_input(
     sidecar: &SidecarManager,
     input: &str,
 ) -> Result<ResolvedChannel, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Enter a YouTube channel URL, @handle, or UC channel ID.".to_string());
+        return Err("Enter a YouTube channel URL, @handle, or channel ID.".to_string());
     }
 
     if let Some(port) = sidecar.wait_port().await {
@@ -476,7 +472,8 @@ async fn resolve_channel_input_yt_dlp(trimmed: &str) -> Result<ResolvedChannel, 
     ])
     .await?;
 
-    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let v: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Could not find that channel. Try pasting the full URL or @handle.".to_string())?;
     let source = if v.get("channel_id").and_then(|x| x.as_str()).is_some() {
         &v
     } else if let Some(first) = v.get("entries").and_then(|e| e.as_array()).and_then(|a| a.first()) {
@@ -493,8 +490,7 @@ async fn resolve_channel_input_yt_dlp(trimmed: &str) -> Result<ResolvedChannel, 
         .filter(|s| s.starts_with("UC"))
         .map(|s| s.to_string())
         .ok_or_else(|| {
-            "Could not extract a UC channel ID. Try pasting the channel URL or @handle directly."
-                .to_string()
+            "Channel not found. Try pasting the channel URL or @handle directly.".to_string()
         })?;
 
     let name = source
@@ -527,7 +523,6 @@ async fn resolve_channel_input_yt_dlp(trimmed: &str) -> Result<ResolvedChannel, 
     })
 }
 
-/// Intentional channel discovery search via NewPipeExtractor sidecar (with `yt-dlp` fallback).
 pub async fn search_channels(
     sidecar: &SidecarManager,
     query: &str,
@@ -580,7 +575,8 @@ async fn search_channels_yt_dlp(trimmed: &str) -> Result<Vec<ResolvedChannel>, S
     ])
     .await?;
 
-    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let v: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Search failed. Please try again.".to_string())?;
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
 
@@ -631,7 +627,6 @@ async fn search_channels_yt_dlp(trimmed: &str) -> Result<Vec<ResolvedChannel>, S
     Ok(out)
 }
 
-/// Resolves a curated YouTube playlist URL or ID via NewPipeExtractor sidecar (with `yt-dlp` fallback).
 pub async fn resolve_playlist(
     sidecar: &SidecarManager,
     input: &str,
@@ -670,7 +665,8 @@ async fn resolve_playlist_yt_dlp(trimmed: &str) -> Result<ResolvedPlaylist, Stri
     ])
     .await?;
 
-    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let v: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Could not load that playlist. Check the URL and try again.".to_string())?;
     let playlist_id = v
         .get("id")
         .and_then(|x| x.as_str())
@@ -753,15 +749,11 @@ fn video_codec_rank(codecs: &str) -> u8 {
     }
 }
 
-/// Resolves playable video/audio streams + DASH byte ranges + chapters for a video ID.
-/// Uses the warm local NewPipeExtractor sidecar (with chunked CORS proxy) first,
-/// falling back to `yt-dlp --js-runtimes node` if the sidecar is unavailable.
 pub async fn resolve_video_stream(
     sidecar: &SidecarManager,
     video_id: &str,
 ) -> Result<(ResolvedVideoStream, Duration), String> {
     let vid = video_id.trim();
-    let mut sidecar_err: Option<String> = None;
 
     if let Some(port) = sidecar.wait_port().await {
         let url = format!(
@@ -776,34 +768,35 @@ pub async fn resolve_video_stream(
                         return Ok((stream, Duration::from_secs(4 * 3600)));
                     }
                     Ok(_) => {
-                        sidecar_err = Some("NewPipeExtractor returned no playable streams".to_string());
+                        #[cfg(debug_assertions)]
+                        eprintln!("[selecttube] extractor returned empty stream list for {}", vid);
                     }
                     Err(e) => {
-                        sidecar_err = Some(format!("Invalid sidecar stream JSON: {}", e));
+                        #[cfg(debug_assertions)]
+                        eprintln!("[selecttube] extractor parse error for {}: {}", vid, e);
                     }
                 }
             }
             Ok(resp) => {
-                let text = resp.text().await.unwrap_or_default();
-                sidecar_err = Some(format!("NewPipeExtractor sidecar error: {}", text));
+                #[cfg(debug_assertions)]
+                {
+                    let text = resp.text().await.unwrap_or_default();
+                    eprintln!("[selecttube] extractor HTTP error for {}: {}", vid, text);
+                }
             }
             Err(e) => {
-                sidecar_err = Some(format!("Failed to reach NewPipeExtractor sidecar: {}", e));
+                #[cfg(debug_assertions)]
+                eprintln!("[selecttube] extractor connection error: {}", e);
             }
         }
     }
 
     match resolve_video_stream_yt_dlp(vid, sidecar.current_port()).await {
         Ok(stream) => Ok((stream, Duration::from_secs(4 * 3600))),
-        Err(yt_err) => {
-            if let Some(se) = sidecar_err {
-                Err(format!("{} | yt-dlp fallback failed: {}", se, yt_err))
-            } else {
-                Err(format!(
-                    "NewPipe sidecar not running (run `npm run build:sidecar`) and yt-dlp fallback failed: {}",
-                    yt_err
-                ))
-            }
+        Err(e) => {
+            #[cfg(debug_assertions)]
+            eprintln!("[selecttube] playback resolution failed for {}: {}", vid, e);
+            Err("Unable to play this video right now. Please try again.".to_string())
         }
     }
 }
@@ -826,7 +819,8 @@ async fn resolve_video_stream_yt_dlp(
 ) -> Result<ResolvedVideoStream, String> {
     let url = format!("https://www.youtube.com/watch?v={}", video_id.trim());
     let raw = run_yt_dlp_json(&["-J", "--no-playlist", "--no-warnings", &url]).await?;
-    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let v: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Unable to play this video right now.".to_string())?;
 
     let title = v
         .get("title")
@@ -1058,7 +1052,7 @@ async fn resolve_video_stream_yt_dlp(
     }
 
     if streams.is_empty() {
-        return Err("No compatible browser-playable stream found for this video.".to_string());
+        return Err("This video isn't available for playback right now.".to_string());
     }
 
     Ok(ResolvedVideoStream {

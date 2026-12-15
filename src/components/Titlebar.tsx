@@ -1,7 +1,8 @@
 import React, { useState } from "react";
-import { Link2, Minus, Moon, Play, Square, Sun, X } from "lucide-react";
+import { Link2, Minus, Moon, Square, Sun, X } from "lucide-react";
 import { bridge } from "../lib/bridge";
 import { extractVideoId } from "../lib/format";
+import { BrandLogo } from "./BrandLogo";
 
 interface TitlebarProps {
   theme: "dark" | "light";
@@ -32,9 +33,7 @@ export const Titlebar: React.FC<TitlebarProps> = ({
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-brand" data-tauri-drag-region>
-        <div className="brand-mark">
-          <Play size={10} fill="currentColor" />
-        </div>
+        <BrandLogo size={22} />
         <span>SelectTube</span>
       </div>
 
@@ -51,8 +50,8 @@ export const Titlebar: React.FC<TitlebarProps> = ({
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder={
               hintError
-                ? "Paste a valid YouTube video URL or 11-char ID"
-                : "Open specific YouTube video URL intentionally..."
+                ? "Paste a valid YouTube video URL"
+                : "Open a YouTube video link..."
             }
           />
         </form>

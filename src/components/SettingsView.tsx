@@ -1,33 +1,28 @@
 import React, { useState } from "react";
-import { Download, Lock, RefreshCw, Shield, Upload } from "lucide-react";
-import type { AppSettings, BackupBundle, YtDlpStatus } from "../types";
+import { Download, Lock, Shield, Upload } from "lucide-react";
+import type { AppSettings, BackupBundle } from "../types";
 import { bridge } from "../lib/bridge";
 
 interface SettingsViewProps {
   settings: AppSettings;
-  ytDlpStatus: YtDlpStatus | null;
   onSettingsUpdated: (next: AppSettings) => void;
-  onRecheckYtDlp: () => Promise<void>;
   onDataRestored: () => Promise<void>;
 }
 
 const DELAY_OPTIONS = [
   { label: "2 Hours (Default)", ms: 2 * 60 * 60 * 1000 },
   { label: "30 Minutes", ms: 30 * 60 * 1000 },
-  { label: "1 Minute (Dev Test)", ms: 60 * 1000 },
+  { label: "1 Minute", ms: 60 * 1000 },
 ];
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
-  ytDlpStatus,
   onSettingsUpdated,
-  onRecheckYtDlp,
   onDataRestored,
 }) => {
   const [currentPw, setCurrentPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [message, setMessage] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
 
   const update = async (key: string, value: string) => {
     const next = await bridge.updateSetting(key, value);
@@ -46,7 +41,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setCurrentPw("");
       setNewPw("");
       setMessage(
-        next.hasPassword ? "BCrypt lock password saved." : "Password lock removed."
+        next.hasPassword ? "Lock password saved." : "Password lock removed."
       );
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
@@ -62,7 +57,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     a.download = `selecttube-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setMessage("Backup JSON exported.");
+    setMessage("Backup exported.");
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -73,9 +68,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const bundle = JSON.parse(text) as BackupBundle;
       await bridge.importBackup(bundle);
       await onDataRestored();
-      setMessage("Backup imported successfully.");
+      setMessage("Backup restored successfully.");
     } catch {
-      setMessage("Invalid backup JSON file.");
+      setMessage("Invalid backup file.");
     } finally {
       e.target.value = "";
     }
@@ -87,7 +82,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div>
           <h1 className="page-title">Settings</h1>
           <p className="page-subtitle">
-            Playback defaults, cooling-off timer, BCrypt lock, and local engine diagnostics.
+            Appearance, playback preferences, channel lock, and backups.
           </p>
         </div>
       </div>
@@ -105,7 +100,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 500 }}>Surface Theme</div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Cinema-Dark (Warm Obsidian) or Warm Parchment light ramp.
+                Cinema-Dark or Warm Parchment light mode.
               </div>
             </div>
             <div style={{ display: "flex", gap: 6 }}>
@@ -128,7 +123,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 500 }}>Filter YouTube Shorts</div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Hide /shorts/ items from subscription RSS feeds.
+                Hide vertical short-form clips from your subscription feed.
               </div>
             </div>
             <button
@@ -141,9 +136,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="list-row">
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Preferred Stream Resolution</div>
+              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Preferred Video Quality</div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                1080p uses adaptive Shaka DASH playback via local chunked proxy.
+                Default resolution used when starting playback.
               </div>
             </div>
             <div style={{ display: "flex", gap: 6 }}>
@@ -184,11 +179,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="panel">
         <div className="panel-title">
           <Lock size={12} style={{ display: "inline", marginRight: 6 }} />
-          BCrypt Channel Lock
+          Channel Lock
         </div>
         <p style={{ fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 12 }}>
-          Require a locally hashed (BCrypt cost 12) password before adding or removing channels.
-          Leave new password empty to remove the lock.
+          Require a password before adding or removing channels. Leave the new password blank to
+          remove the lock.
         </p>
         <form onSubmit={handlePasswordSubmit} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {settings.hasPassword && (
@@ -216,62 +211,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       <div className="panel">
-        <div className="panel-title">Stream Engine & Backup</div>
+        <div className="panel-title">Data & Backup</div>
         <div className="row-list">
           <div className="list-row">
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>
-                NewPipeExtractor Sidecar:{" "}
-                <span className="mono">
-                  {ytDlpStatus?.sidecarAvailable
-                    ? `Active (127.0.0.1:${ytDlpStatus.sidecarPort})`
-                    : "Not running"}
-                </span>
-              </div>
+              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Subscriptions & Playlists</div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                {ytDlpStatus?.sidecarAvailable
-                  ? `JAR: ${ytDlpStatus.sidecarJarPath}`
-                  : !ytDlpStatus?.javaAvailable
-                  ? "Java 17+ not detected on PATH / JAVA_HOME."
-                  : "Run `npm run build:sidecar` once, then restart SelectTube."}
-              </div>
-            </div>
-            <button
-              className="btn btn-sm"
-              disabled={checking}
-              onClick={async () => {
-                setChecking(true);
-                await onRecheckYtDlp();
-                setChecking(false);
-              }}
-            >
-              <RefreshCw size={13} /> Recheck
-            </button>
-          </div>
-
-          <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>
-                yt-dlp Fallback:{" "}
-                <span className="mono">
-                  {ytDlpStatus?.available
-                    ? `Ready (${ytDlpStatus.version})`
-                    : "Not detected"}
-                </span>
-              </div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                {ytDlpStatus?.available
-                  ? `Binary: ${ytDlpStatus.binaryPath}`
-                  : "Optional backup: winget install yt-dlp.yt-dlp"}
-              </div>
-            </div>
-          </div>
-
-          <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Subscriptions & Playlists Backup</div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Export or restore channels and local playlists as portable JSON.
+                Export or restore your channels and playlists as a portable backup file.
               </div>
             </div>
             <div style={{ display: "flex", gap: 8 }}>

@@ -42,6 +42,12 @@
   background: var(--surface-1);
 }
 
+.brand-logo-img {
+  display: block;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
 .titlebar-center {
   flex: 1;
   max-width: 460px;
@@ -868,7 +874,7 @@
   border-color: var(--hairline-strong);
 }
 
-/* ── Floating Mini-Player Capsule (clean, zero white border per v1.0.15) ── */
+/* ── Floating Mini-Player Capsule ───────────────────────────────────────── */
 .mini-capsule {
   position: fixed;
   right: 20px;
@@ -934,7 +940,7 @@
   background: #ededed;
 }
 
-/* ── Modal Dialog (BCrypt Unlock / Save to Playlist) ────────────────────── */
+/* ── Modal Dialog (Lock / Save to Playlist) ─────────────────────────────── */
 .modal-overlay {
   position: fixed;
   inset: 0;

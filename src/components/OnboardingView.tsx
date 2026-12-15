@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ArrowRight, Check, Loader2, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import type { Channel, ResolvedChannel } from "../types";
 import { bridge } from "../lib/bridge";
+import { BrandLogo } from "./BrandLogo";
 
 interface OnboardingViewProps {
   channels: Channel[];
@@ -94,14 +95,23 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         <div>
           <div
             style={{
-              fontSize: 11,
-              letterSpacing: "0.14em",
-              textTransform: "uppercase",
-              color: "var(--text-secondary)",
-              marginBottom: 6,
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              marginBottom: 12,
             }}
           >
-            Initial Setup Batch
+            <BrandLogo size={32} />
+            <div
+              style={{
+                fontSize: 11,
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: "var(--text-secondary)",
+              }}
+            >
+              Initial Setup Batch
+            </div>
           </div>
           <h1 className="page-title" style={{ fontSize: 24 }}>
             Only the channels you chose.
@@ -201,7 +211,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-secondary)" }}>
-            <ShieldCheck size={14} /> 100% local SQLite · No Google login
+            <ShieldCheck size={14} /> 100% private & local · No account required
           </div>
           <button className="btn btn-primary" onClick={onComplete}>
             Enter SelectTube <ArrowRight size={14} />
