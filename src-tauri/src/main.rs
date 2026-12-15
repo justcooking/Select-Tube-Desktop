@@ -17,6 +17,46 @@ use std::time::{Duration, Instant};
 use tauri::{LogicalSize, Manager, RunEvent, Size, State, WebviewWindow};
 use youtube::{ResolvedChannel, ResolvedPlaylist, ResolvedVideoStream, VideoFeedItem, YtDlpStatus};
 
+#[cfg(target_os = "windows")]
+fn remove_window_border(window: &WebviewWindow) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd_raw = hwnd.0 as isize;
+        let dark_mode: u32 = 1;
+        let border_none: u32 = DWMWA_COLOR_NONE;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd_raw,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_mode as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd_raw,
+                DWMWA_BORDER_COLOR,
+                &border_none as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn remove_window_border(_window: &WebviewWindow) {}
+
 struct CachedStream {
     stream: ResolvedVideoStream,
     expires_at: Instant,
@@ -94,7 +134,6 @@ fn verify_lock_password(state: State<'_, AppState>, password: String) -> Result<
 
 #[tauri::command]
 async fn list_channels(state: State<'_, AppState>) -> Result<Vec<Channel>, String> {
-    // Wait briefly for sidecar on boot so returned avatar URLs are routed through /proxy/image
     let _ = state.sidecar.wait_port().await;
     let channels = {
         let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
@@ -274,7 +313,6 @@ async fn get_or_resolve_stream(
         }
     }
 
-    // Deduplicate in-flight resolutions so hover-prefetch + click share one extraction
     let leader_or_waiter = {
         let mut inflight = state.inflight_streams.lock().await;
         if let Some(rx) = inflight.get(&vid) {
@@ -407,7 +445,6 @@ async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem
         }
     }
 
-    // Sort newest first by ISO-8601 published_at timestamp
     all_videos.sort_by(|a, b| b.published_at.cmp(&a.published_at));
     Ok(all_videos)
 }
@@ -431,6 +468,7 @@ fn set_pip_mode(window: WebviewWindow, enabled: bool) -> Result<(), String> {
             .set_size(Size::Logical(LogicalSize::new(1280.0, 820.0)))
             .map_err(|e| e.to_string())?;
     }
+    remove_window_border(&window);
     Ok(())
 }
 
@@ -443,6 +481,10 @@ fn main() {
                 .expect("Could not resolve app data directory");
             let db_path = data_dir.join("selecttube.db");
             let conn = db::init_db(&db_path).expect("Failed to initialize SQLite database");
+
+            if let Some(window) = app.get_webview_window("main") {
+                remove_window_border(&window);
+            }
 
             let sidecar = Arc::new(SidecarManager::spawn(&data_dir));
 

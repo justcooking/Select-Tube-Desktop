@@ -43,6 +43,15 @@
   padding: 0;
 }
 
+*:focus {
+  outline: none;
+}
+
+*:focus-visible {
+  outline: 1px solid var(--hairline-strong);
+  outline-offset: -1px;
+}
+
 html,
 body,
 #root {
