@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Clock, Loader2, Lock, Plus, Search, Trash2 } from "lucide-react";
+import { Clock, ExternalLink, Loader2, Lock, Plus, Search, Trash2 } from "lucide-react";
 import type { Channel, ResolvedChannel } from "../types";
 import { bridge } from "../lib/bridge";
 import { formatCountdown } from "../lib/format";
@@ -9,6 +9,7 @@ interface ChannelsViewProps {
   hasPassword: boolean;
   onRequireUnlock: (action: () => Promise<void>) => void;
   onChannelsChanged: () => Promise<void>;
+  onOpenChannelDetails: (channelId: string, name?: string) => void;
 }
 
 const ChannelAvatar: React.FC<{ src?: string | null; name: string }> = ({ src, name }) => {
@@ -39,6 +40,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   hasPassword,
   onRequireUnlock,
   onChannelsChanged,
+  onOpenChannelDetails,
 }) => {
   const [now, setNow] = useState(Date.now());
   const [query, setQuery] = useState("");
@@ -157,7 +159,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
               const exists = existingIds.has(ch.channelId);
               return (
                 <div key={ch.channelId} className="list-row">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
+                    style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left" }}
+                  >
                     <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
                     <div>
                       <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
@@ -165,7 +171,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                         {ch.handle || ch.channelId}
                       </div>
                     </div>
-                  </div>
+                  </button>
                   <button
                     className={`btn btn-sm ${exists ? "" : "btn-primary"}`}
                     disabled={exists}
@@ -186,7 +192,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           <div className="row-list">
             {pendingChannels.map((ch) => (
               <div key={ch.channelId} className="list-row">
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
+                  style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left" }}
+                >
                   <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
                   <div>
                     <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
@@ -194,7 +204,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                       {ch.handle || ch.channelId}
                     </div>
                   </div>
-                </div>
+                </button>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   <span className="pending-pill mono">
                     <Clock size={12} /> {formatCountdown(ch.activatesAt - now)}
@@ -223,22 +233,35 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           <div className="row-list">
             {activeChannels.map((ch) => (
               <div key={ch.channelId} className="list-row">
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
+                  style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", flex: 1, minWidth: 0 }}
+                >
                   <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
                     <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
                       {ch.handle || ch.channelId}
                     </div>
                   </div>
-                </div>
-                <button
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => handleRemoveChannel(ch.channelId)}
-                  title="Unsubscribe"
-                >
-                  <Trash2 size={14} />
                 </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
+                    title="Open Channel"
+                  >
+                    <ExternalLink size={13} />
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => handleRemoveChannel(ch.channelId)}
+                    title="Unsubscribe"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

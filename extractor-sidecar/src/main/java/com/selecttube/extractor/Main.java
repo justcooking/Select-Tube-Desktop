@@ -12,13 +12,17 @@ import org.schabi.newpipe.extractor.InfoItem;
 import org.schabi.newpipe.extractor.ListExtractor;
 import org.schabi.newpipe.extractor.MediaFormat;
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.Page;
 import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.channel.ChannelExtractor;
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem;
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor;
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs;
 import org.schabi.newpipe.extractor.localization.DateWrapper;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistExtractor;
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
 import org.schabi.newpipe.extractor.services.youtube.ItagItem;
 import org.schabi.newpipe.extractor.stream.AudioStream;
@@ -47,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -94,7 +99,17 @@ public final class Main {
             }
     );
 
+    private static final Map<String, TabPageCursor> TAB_PAGE_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, TabPageCursor> eldest) {
+                    return size() > 64;
+                }
+            }
+    );
+
     private record CachedAsset(String contentType, byte[] bytes) {}
+    private record TabPageCursor(ChannelTabExtractor extractor, Page nextPage, String channelId, String channelName) {}
 
     public static void main(String[] args) throws Exception {
         int requestedPort = 0;
@@ -113,6 +128,7 @@ public final class Main {
         server.createContext("/health", Main::handleHealth);
         server.createContext("/stream", Main::handleStream);
         server.createContext("/channel", Main::handleChannel);
+        server.createContext("/channel/tab", Main::handleChannelTab);
         server.createContext("/search", Main::handleSearch);
         server.createContext("/playlist", Main::handlePlaylist);
         server.createContext("/proxy/stream", Main::handleProxyStream);
@@ -190,13 +206,28 @@ public final class Main {
             }
 
             String avatarUrl = pickBestImageUrl(extractor.getAvatars());
+            String bannerUrl = pickBestBannerUrl(extractor.getBanners());
             String handle = extractHandle(trimmed, extractor.getUrl());
+            String description = null;
+            try {
+                String d = extractor.getDescription();
+                if (d != null && !d.isBlank()) description = d.trim();
+            } catch (Throwable ignored) {
+            }
+            long subCount = -1L;
+            try {
+                subCount = extractor.getSubscriberCount();
+            } catch (Throwable ignored) {
+            }
 
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("channelId", id);
             out.put("name", name);
             out.put("handle", handle);
             out.put("thumbnailUrl", avatarUrl);
+            out.put("bannerUrl", bannerUrl);
+            out.put("description", description);
+            out.put("subscriberCount", subCount >= 0 ? subCount : null);
             return out;
         } catch (Exception directErr) {
             if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://") && !trimmed.startsWith("UC")) {
@@ -207,6 +238,162 @@ public final class Main {
             }
             throw directErr;
         }
+    }
+
+    // ── /channel/tab?id=<channelId>&tab=<videos|shorts|live|playlists>&cursor=<token> ──
+
+    private static void handleChannelTab(HttpExchange ex) throws IOException {
+        if (handleCorsPreflight(ex)) return;
+        try {
+            String cursor = getQueryParam(ex.getRequestURI(), "cursor");
+            if (cursor != null && !cursor.isBlank()) {
+                TabPageCursor saved = TAB_PAGE_CACHE.remove(cursor.trim());
+                if (saved == null) {
+                    sendError(ex, 404, "Page token expired");
+                    return;
+                }
+                ListExtractor.InfoItemsPage<InfoItem> nextPageData = saved.extractor().getPage(saved.nextPage());
+                Map<String, Object> payload = serializeChannelTabPage(
+                        saved.extractor(),
+                        nextPageData,
+                        saved.channelId(),
+                        saved.channelName()
+                );
+                sendJson(ex, 200, payload);
+                return;
+            }
+
+            String channelId = getQueryParam(ex.getRequestURI(), "id");
+            if (channelId == null || channelId.isBlank()) {
+                sendError(ex, 400, "Missing id parameter");
+                return;
+            }
+            String tabParam = getQueryParam(ex.getRequestURI(), "tab");
+            String tabKey = mapChannelTabKey(tabParam);
+
+            StreamingService yt = ServiceList.YouTube;
+            String trimmedId = channelId.trim();
+            ChannelTabExtractor tabExtractor = yt.getChannelTabExtractorFromId(trimmedId, tabKey);
+            tabExtractor.fetchPage();
+
+            String fallbackName = "";
+            try {
+                fallbackName = tabExtractor.getName();
+            } catch (Throwable ignored) {
+            }
+
+            ListExtractor.InfoItemsPage<InfoItem> initialPage = tabExtractor.getInitialPage();
+            Map<String, Object> payload = serializeChannelTabPage(
+                    tabExtractor,
+                    initialPage,
+                    trimmedId,
+                    fallbackName
+            );
+            sendJson(ex, 200, payload);
+        } catch (Exception e) {
+            sendError(ex, 500, safeMessage(e));
+        }
+    }
+
+    private static Map<String, Object> serializeChannelTabPage(
+            ChannelTabExtractor extractor,
+            ListExtractor.InfoItemsPage<InfoItem> page,
+            String channelId,
+            String fallbackChannelName
+    ) {
+        List<Map<String, Object>> videos = new ArrayList<>();
+        List<Map<String, Object>> playlists = new ArrayList<>();
+
+        if (page != null && page.getItems() != null) {
+            for (InfoItem item : page.getItems()) {
+                if (item instanceof StreamInfoItem streamItem) {
+                    String vid = extractVideoId(streamItem.getUrl());
+                    if (vid == null || vid.isBlank()) continue;
+
+                    String chName = streamItem.getUploaderName();
+                    if (chName == null || chName.isBlank()) {
+                        chName = fallbackChannelName != null && !fallbackChannelName.isBlank()
+                                ? fallbackChannelName
+                                : "Channel";
+                    }
+                    String chId = extractChannelIdFromUrl(streamItem.getUploaderUrl());
+                    if (chId == null || chId.isBlank()) chId = channelId;
+
+                    String pubAt = "";
+                    DateWrapper ud = streamItem.getUploadDate();
+                    if (ud != null && ud.offsetDateTime() != null) {
+                        pubAt = ud.offsetDateTime().toString();
+                    }
+                    String textualDate = null;
+                    try {
+                        textualDate = streamItem.getTextualUploadDate();
+                    } catch (Throwable ignored) {
+                    }
+                    long dur = streamItem.getDuration();
+                    String thumb = pickBestImageUrl(streamItem.getThumbnails());
+                    if (thumb == null) {
+                        thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+                    }
+
+                    Map<String, Object> v = new LinkedHashMap<>();
+                    v.put("videoId", vid);
+                    v.put("title", streamItem.getName() != null ? streamItem.getName() : "Untitled");
+                    v.put("channelName", chName);
+                    v.put("channelId", chId);
+                    v.put("thumbnailUrl", thumb);
+                    v.put("publishedAt", pubAt);
+                    v.put("textualDate", textualDate);
+                    v.put("durationSeconds", dur > 0 ? dur : null);
+                    v.put("isShort", streamItem.isShortFormContent());
+                    videos.add(v);
+                } else if (item instanceof PlaylistInfoItem plItem) {
+                    String plUrl = plItem.getUrl() != null ? plItem.getUrl() : "";
+                    String plId = extractPlaylistId(plUrl);
+                    if (plId == null || plId.isBlank()) continue;
+
+                    String thumb = pickBestImageUrl(plItem.getThumbnails());
+                    String upName = plItem.getUploaderName();
+                    if (upName == null || upName.isBlank()) {
+                        upName = fallbackChannelName != null && !fallbackChannelName.isBlank()
+                                ? fallbackChannelName
+                                : null;
+                    }
+
+                    Map<String, Object> p = new LinkedHashMap<>();
+                    p.put("playlistId", plId);
+                    p.put("name", plItem.getName() != null ? plItem.getName() : "Playlist");
+                    p.put("channelName", upName);
+                    p.put("thumbnailUrl", thumb);
+                    p.put("videoCount", Math.max(0L, plItem.getStreamCount()));
+                    playlists.add(p);
+                }
+            }
+        }
+
+        String nextCursor = null;
+        if (page != null && page.hasNextPage() && page.getNextPage() != null) {
+            nextCursor = UUID.randomUUID().toString();
+            TAB_PAGE_CACHE.put(
+                    nextCursor,
+                    new TabPageCursor(extractor, page.getNextPage(), channelId, fallbackChannelName)
+            );
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("videos", videos);
+        out.put("playlists", playlists);
+        out.put("nextCursor", nextCursor);
+        return out;
+    }
+
+    private static String mapChannelTabKey(String raw) {
+        if (raw == null) return ChannelTabs.VIDEOS;
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "shorts" -> ChannelTabs.SHORTS;
+            case "live", "livestreams" -> ChannelTabs.LIVESTREAMS;
+            case "playlists" -> ChannelTabs.PLAYLISTS;
+            default -> ChannelTabs.VIDEOS;
+        };
     }
 
     // ── /search?q=... ────────────────────────────────────────────────────────
@@ -352,7 +539,6 @@ public final class Main {
             StreamingService yt = ServiceList.YouTube;
             StreamInfo info = StreamInfo.getInfo(yt, watchUrl);
 
-            // 1. Collect best audio stream per language/track label (supporting multi-language tracks)
             Map<String, AudioCandidate> audioByLabel = new LinkedHashMap<>();
             List<AudioStream> audioStreams = info.getAudioStreams();
             if (audioStreams != null) {
@@ -390,7 +576,6 @@ public final class Main {
                             || label.toLowerCase(Locale.ROOT).contains("original");
 
                     boolean hasDash = initRange != null && indexRange != null;
-                    // Prefer DASH-ranged > M4A > higher bitrate
                     long score = (hasDash ? 10_000_000_000L : 0L)
                             + (isM4a ? 1_000_000_000L : 0L)
                             + bitrate;
@@ -399,7 +584,7 @@ public final class Main {
                     AudioCandidate prev = audioByLabel.get(key);
                     if (prev == null || score > prev.score) {
                         Map<String, Object> track = new LinkedHashMap<>();
-                        track.put("id", ""); // assigned unique ID below
+                        track.put("id", "");
                         track.put("url", toProxyStreamUrl(rawUrl));
                         track.put("mimeType", isM4a ? "audio/mp4" : "audio/webm");
                         track.put("codecs", codec);
@@ -431,7 +616,6 @@ public final class Main {
                     .anyMatch(t -> t.get("initRange") != null && t.get("indexRange") != null);
             String bestAudioUrl = !audioTracks.isEmpty() ? (String) audioTracks.get(0).get("url") : null;
 
-            // 2. Collect adaptive video-only + muxed streams, best option per height
             TreeMap<Integer, Map<String, Object>> byHeight = new TreeMap<>(Comparator.reverseOrder());
             List<VideoStream> muxed = info.getVideoStreams() != null ? info.getVideoStreams() : Collections.emptyList();
             List<VideoStream> videoOnly = info.getVideoOnlyStreams() != null ? info.getVideoOnlyStreams() : Collections.emptyList();
@@ -445,13 +629,8 @@ public final class Main {
                 return;
             }
 
-            // 3. Extract subtitles (WebVTT via local CORS proxy)
             List<Map<String, Object>> subtitles = extractSubtitles(info.getSubtitles());
-
-            // 4. Description (clean plain text so timestamps can be linkified cleanly)
             String description = formatDescriptionText(info.getDescription());
-
-            // 5. Chapters (native streamSegments, or parsed from description timestamps as fallback)
             double durationSec = Math.max(0.0, info.getDuration());
             List<Map<String, Object>> chapters = extractChapters(info.getStreamSegments(), description, durationSec);
 
@@ -560,7 +739,6 @@ public final class Main {
             boolean isAuto = sub.isAutoGenerated();
             String key = displayName.toLowerCase(Locale.ROOT);
             Map<String, Object> existing = byName.get(key);
-            // Prefer manual captions over auto-generated if same language exists
             if (existing != null && !Boolean.TRUE.equals(existing.get("isAutoGenerated"))) {
                 continue;
             }
@@ -629,7 +807,6 @@ public final class Main {
             return chapters;
         }
 
-        // Fallback: parse timestamp lines from description (same logic as Android StreamResolver)
         Map<Long, String> parsed = new TreeMap<>();
         for (String line : descriptionText.split("\\r?\\n")) {
             String trimmed = line.trim();
@@ -810,7 +987,7 @@ public final class Main {
         return 0;
     }
 
-    // ── /proxy/stream?url=... (Chunked googlevideo proxy + CORS) ─────────────
+    // ── /proxy/stream?url=... ────────────────────────────────────────────────
 
     private static void handleProxyStream(HttpExchange ex) throws IOException {
         if (handleCorsPreflight(ex)) return;
@@ -1009,7 +1186,7 @@ public final class Main {
         }
     }
 
-    // ── /proxy/subtitle?url=... (WebVTT proxy with CORS) ─────────────────────
+    // ── /proxy/subtitle?url=... ──────────────────────────────────────────────
 
     private static void handleProxySubtitle(HttpExchange ex) throws IOException {
         if (handleCorsPreflight(ex)) return;
@@ -1132,6 +1309,24 @@ public final class Main {
             }
         }
         return best != null ? normalizeAvatarUrl(best.getUrl()) : null;
+    }
+
+    private static String pickBestBannerUrl(List<Image> images) {
+        if (images == null || images.isEmpty()) return null;
+        Image best = null;
+        for (Image img : images) {
+            if (img == null || img.getUrl() == null) continue;
+            String raw = img.getUrl().trim();
+            if (raw.isEmpty()) continue;
+            String norm = raw.startsWith("//") ? "https:" + raw : (raw.startsWith("http://") ? "https://" + raw.substring(7) : raw);
+            if (!norm.startsWith("https://")) continue;
+            if (best == null || img.getWidth() > best.getWidth()) {
+                best = img;
+            }
+        }
+        if (best == null) return null;
+        String raw = best.getUrl().trim();
+        return raw.startsWith("//") ? "https:" + raw : (raw.startsWith("http://") ? "https://" + raw.substring(7) : raw);
     }
 
     private static String normalizeAvatarUrl(String raw) {

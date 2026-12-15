@@ -12,6 +12,25 @@ export interface ResolvedChannel {
   name: string;
   handle?: string | null;
   thumbnailUrl?: string | null;
+  bannerUrl?: string | null;
+  description?: string | null;
+  subscriberCount?: number | null;
+}
+
+export type ChannelTabKey = "videos" | "shorts" | "live" | "playlists";
+
+export interface ChannelPlaylistSummary {
+  playlistId: string;
+  name: string;
+  channelName?: string | null;
+  thumbnailUrl?: string | null;
+  videoCount: number;
+}
+
+export interface ChannelTabPage {
+  videos: VideoFeedItem[];
+  playlists: ChannelPlaylistSummary[];
+  nextCursor?: string | null;
 }
 
 export interface VideoFeedItem {
@@ -21,6 +40,7 @@ export interface VideoFeedItem {
   channelId: string;
   thumbnailUrl: string;
   publishedAt: string;
+  textualDate?: string | null;
   durationSeconds?: number | null;
   isShort: boolean;
 }

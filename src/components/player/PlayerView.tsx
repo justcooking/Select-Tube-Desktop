@@ -205,6 +205,7 @@ interface PlayerViewProps {
   defaultQuality: string;
   defaultSpeed: number;
   initialPositionSec?: number;
+  initialAudioOnly?: boolean;
   localPlaylists: LocalPlaylist[];
   onMinimize: () => void;
   onExpand: () => void;
@@ -215,6 +216,7 @@ interface PlayerViewProps {
   onPlayPrevious: () => void;
   onShuffleQueue: () => void;
   onClearQueue: () => void;
+  onOpenChannel?: (channelId: string, channelName?: string) => void;
   onLocalPlaylistUpdated: () => void;
   onHistoryUpdated: () => void;
 }
@@ -230,6 +232,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   defaultQuality,
   defaultSpeed,
   initialPositionSec = 0,
+  initialAudioOnly = false,
   localPlaylists,
   onMinimize,
   onExpand,
@@ -240,6 +243,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onPlayPrevious,
   onShuffleQueue,
   onClearQueue,
+  onOpenChannel,
   onLocalPlaylistUpdated,
   onHistoryUpdated,
 }) => {
@@ -266,7 +270,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(defaultSpeed || 1.0);
-  const [audioOnly, setAudioOnly] = useState(false);
+  const [audioOnly, setAudioOnly] = useState(initialAudioOnly);
   const [skipSilence, setSkipSilence] = useState(false);
   const [isSkippingNow, setIsSkippingNow] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -280,7 +284,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [sleepTick, setSleepTick] = useState(Date.now());
   const [savedToast, setSavedToast] = useState<string | null>(null);
 
-  // Save Queue as Playlist modal state
   const [showSaveQueueModal, setShowSaveQueueModal] = useState(false);
   const [saveQueueTab, setSaveQueueTab] = useState<"new" | "existing">("new");
   const [saveQueueName, setSaveQueueName] = useState("");
@@ -303,6 +306,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   speedRef.current = speed;
   volumeRef.current = volume;
   mutedRef.current = muted;
+
+  useEffect(() => {
+    setAudioOnly(initialAudioOnly);
+  }, [initialAudioOnly, video.videoId]);
 
   const flashHud = useCallback((msg: string) => {
     setHudText(msg);
@@ -337,7 +344,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     !useDashMode && selectedStream && !selectedStream.isMuxed && legacyAudioUrl
   );
 
-  // Mid-video automatic stream recovery (e.g. expired googlevideo URL or transient IO error)
   const triggerMidVideoRecovery = useCallback(() => {
     if (recoveringRef.current || recoveryAttemptsRef.current >= 2) {
       return false;
@@ -354,7 +360,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return true;
   }, [currentTime, flashHud]);
 
-  // Reset recovery counter when switching to a different video
   useEffect(() => {
     recoveryAttemptsRef.current = 0;
     recoveringRef.current = false;
@@ -472,7 +477,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
     const onShakaError = () => {
       if (cancelled) return;
-      // Attempt fresh stream recovery first; fall back to direct playback if already retried
       if (!triggerMidVideoRecovery()) {
         setDashFailed(true);
       }
@@ -546,7 +550,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     };
   }, [useDashMode, dashManifest, selectShakaVariant, triggerMidVideoRecovery]);
 
-  // Keep native HTML5 <track> textTrack mode synced whenever selectedSubtitle changes
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -560,7 +563,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => window.clearTimeout(id);
   }, [selectedSubtitle, selectedStream]);
 
-  // Real-time Skip Silence via Web Audio API RMS detector (lazy-initialized only when enabled)
   useEffect(() => {
     if (!skipSilence || !isPlaying) {
       setIsSkippingNow(false);
@@ -1072,6 +1074,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       : 0;
 
   const progressRatio = duration > 0 ? currentTime / duration : 0;
+  const activeChannelId = resolved?.channelId || video.channelId;
+  const activeChannelName = resolved?.channelName ?? video.channelName;
 
   return (
     <>
@@ -1101,7 +1105,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   {resolved?.title ?? video.title}
                 </div>
                 <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                  {resolved?.channelName ?? video.channelName}
+                  {activeChannelId && onOpenChannel ? (
+                    <button
+                      type="button"
+                      className="channel-inline-link"
+                      onClick={() => onOpenChannel(activeChannelId, activeChannelName)}
+                    >
+                      {activeChannelName}
+                    </button>
+                  ) : (
+                    activeChannelName
+                  )}
                   {activeChapter ? ` · ${activeChapter.title}` : ""}
                 </div>
               </div>
@@ -1342,7 +1356,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       </div>
                       <div className="audio-only-title">{resolved?.title ?? video.title}</div>
                       <div className="audio-only-channel">
-                        {resolved?.channelName ?? video.channelName}
+                        {activeChannelName}
                         {activeChapter ? ` · ${activeChapter.title}` : ""}
                       </div>
                       <button
@@ -1807,7 +1821,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       <button
                         className="btn btn-sm"
                         onClick={() => {
-                          setSaveQueueTab(localPlaylists.length > 0 ? "new" : "new");
+                          setSaveQueueTab("new");
                           setIncludeCurrentInSave(true);
                           setShowSaveQueueModal(true);
                         }}
@@ -1873,7 +1887,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       {resolved?.title ?? video.title}
                     </div>
                     <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                      {resolved?.channelName ?? video.channelName}
+                      {activeChannelId && onOpenChannel ? (
+                        <button
+                          type="button"
+                          className="channel-inline-link"
+                          onClick={() => onOpenChannel(activeChannelId, activeChannelName)}
+                        >
+                          {activeChannelName}
+                        </button>
+                      ) : (
+                        activeChannelName
+                      )}
                     </div>
                     <div
                       style={{
@@ -2004,7 +2028,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       {minimized && (
         <MiniPlayer
           title={resolved?.title ?? video.title}
-          channelName={resolved?.channelName ?? video.channelName}
+          channelName={activeChannelName}
           thumbnailUrl={resolved?.thumbnailUrl ?? video.thumbnailUrl}
           isPlaying={isPlaying}
           progressRatio={progressRatio}

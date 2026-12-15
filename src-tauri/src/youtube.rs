@@ -33,6 +33,8 @@ pub struct VideoFeedItem {
     pub channel_id: String,
     pub thumbnail_url: String,
     pub published_at: String,
+    #[serde(default)]
+    pub textual_date: Option<String>,
     pub duration_seconds: Option<i64>,
     pub is_short: bool,
 }
@@ -44,6 +46,32 @@ pub struct ResolvedChannel {
     pub name: String,
     pub handle: Option<String>,
     pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub banner_url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub subscriber_count: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelPlaylistSummary {
+    pub playlist_id: String,
+    pub name: String,
+    pub channel_name: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub video_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelTabPage {
+    #[serde(default)]
+    pub videos: Vec<VideoFeedItem>,
+    #[serde(default)]
+    pub playlists: Vec<ChannelPlaylistSummary>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,6 +349,7 @@ pub async fn fetch_channel_rss(
             channel_id: channel_id.to_string(),
             thumbnail_url: thumb,
             published_at: published,
+            textual_date: None,
             duration_seconds: None,
             is_short,
         });
@@ -470,6 +499,47 @@ pub async fn resolve_channel_input(
     Ok(ch)
 }
 
+pub async fn fetch_channel_tab(
+    sidecar: &SidecarManager,
+    channel_id: &str,
+    tab: &str,
+    cursor: Option<&str>,
+) -> Result<ChannelTabPage, String> {
+    let port = sidecar
+        .wait_port()
+        .await
+        .ok_or_else(|| "Channel tabs are unavailable right now.".to_string())?;
+
+    let url = if let Some(c) = cursor.filter(|s| !s.trim().is_empty()) {
+        format!(
+            "http://127.0.0.1:{}/channel/tab?cursor={}",
+            port,
+            percent_encode(c.trim())
+        )
+    } else {
+        format!(
+            "http://127.0.0.1:{}/channel/tab?id={}&tab={}",
+            port,
+            percent_encode(channel_id.trim()),
+            percent_encode(tab.trim())
+        )
+    };
+
+    let resp = shared_http_client()
+        .get(&url)
+        .send()
+        .await
+        .map_err(|_| "Could not load channel videos right now.".to_string())?;
+
+    if !resp.status().is_success() {
+        return Err("Could not load channel videos right now.".to_string());
+    }
+
+    resp.json::<ChannelTabPage>()
+        .await
+        .map_err(|_| "Could not load channel videos right now.".to_string())
+}
+
 async fn resolve_channel_input_yt_dlp(trimmed: &str) -> Result<ResolvedChannel, String> {
     let target_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()
@@ -539,6 +609,9 @@ async fn resolve_channel_input_yt_dlp(trimmed: &str) -> Result<ResolvedChannel, 
         name,
         handle,
         thumbnail_url,
+        banner_url: None,
+        description: None,
+        subscriber_count: None,
     })
 }
 
@@ -640,6 +713,9 @@ async fn search_channels_yt_dlp(trimmed: &str) -> Result<Vec<ResolvedChannel>, S
             name,
             handle,
             thumbnail_url: thumb,
+            banner_url: None,
+            description: None,
+            subscriber_count: None,
         });
     }
 
@@ -738,6 +814,7 @@ async fn resolve_playlist_yt_dlp(trimmed: &str) -> Result<ResolvedPlaylist, Stri
                 channel_id: ch_id,
                 thumbnail_url: thumb,
                 published_at: String::new(),
+                textual_date: None,
                 duration_seconds,
                 is_short: false,
             });

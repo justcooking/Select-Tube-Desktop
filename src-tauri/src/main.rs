@@ -15,7 +15,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{LogicalSize, Manager, RunEvent, Size, State, WebviewWindow};
-use youtube::{ResolvedChannel, ResolvedPlaylist, ResolvedVideoStream, VideoFeedItem, YtDlpStatus};
+use youtube::{
+    ChannelTabPage, ResolvedChannel, ResolvedPlaylist, ResolvedVideoStream, VideoFeedItem,
+    YtDlpStatus,
+};
 
 #[cfg(target_os = "windows")]
 fn remove_window_border(window: &WebviewWindow) {
@@ -289,6 +292,16 @@ async fn resolve_channel(state: State<'_, AppState>, input: String) -> Result<Re
 }
 
 #[tauri::command]
+async fn fetch_channel_tab(
+    state: State<'_, AppState>,
+    channel_id: String,
+    tab: String,
+    cursor: Option<String>,
+) -> Result<ChannelTabPage, String> {
+    youtube::fetch_channel_tab(&state.sidecar, &channel_id, &tab, cursor.as_deref()).await
+}
+
+#[tauri::command]
 async fn search_channels(state: State<'_, AppState>, query: String) -> Result<Vec<ResolvedChannel>, String> {
     youtube::search_channels(&state.sidecar, &query).await
 }
@@ -524,6 +537,7 @@ fn main() {
             import_backup,
             check_yt_dlp,
             resolve_channel,
+            fetch_channel_tab,
             search_channels,
             resolve_playlist,
             resolve_video_stream,

@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
+  ExternalLink,
   History,
   ListPlus,
   ListStart,
   ListVideo,
   Lock,
+  MoreVertical,
   Radio,
   RefreshCw,
   Settings,
@@ -27,9 +29,11 @@ import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "./lib/prefetch";
 import { Titlebar } from "./components/Titlebar";
 import { OnboardingView } from "./components/OnboardingView";
 import { ChannelsView } from "./components/ChannelsView";
+import { ChannelDetailsView } from "./components/ChannelDetailsView";
 import { PlaylistsView } from "./components/PlaylistsView";
 import { SettingsView } from "./components/SettingsView";
 import { PlayerView } from "./components/player/PlayerView";
+import { VideoContextMenu, type VideoMenuTarget } from "./components/VideoContextMenu";
 
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
@@ -43,6 +47,11 @@ export const App: React.FC = () => {
     defaultPlaybackSpeed: 1.0,
   });
   const [tab, setTab] = useState<NavTab>("feed");
+  const [selectedChannelProfile, setSelectedChannelProfile] = useState<{
+    channelId: string;
+    name?: string;
+  } | null>(null);
+  const [pendingPlaylistId, setPendingPlaylistId] = useState<string | null>(null);
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [feed, setFeed] = useState<VideoFeedItem[]>([]);
@@ -56,9 +65,14 @@ export const App: React.FC = () => {
   // Active playback + session queue/history state
   const [activeVideo, setActiveVideo] = useState<VideoFeedItem | null>(null);
   const [initialPositionSec, setInitialPositionSec] = useState(0);
+  const [startAudioOnly, setStartAudioOnly] = useState(false);
   const [playerMinimized, setPlayerMinimized] = useState(false);
   const [queue, setQueue] = useState<VideoFeedItem[]>([]);
   const [sessionHistory, setSessionHistory] = useState<VideoFeedItem[]>([]);
+
+  // Video context menu + toast
+  const [videoMenu, setVideoMenu] = useState<VideoMenuTarget | null>(null);
+  const [appToast, setAppToast] = useState<string | null>(null);
 
   const activeVideoRef = useRef<VideoFeedItem | null>(null);
   activeVideoRef.current = activeVideo;
@@ -67,6 +81,11 @@ export const App: React.FC = () => {
   const [unlockAction, setUnlockAction] = useState<(() => Promise<void>) | null>(null);
   const [unlockPassword, setUnlockPassword] = useState("");
   const [unlockError, setUnlockError] = useState<string | null>(null);
+
+  const flashAppToast = useCallback((msg: string) => {
+    setAppToast(msg);
+    window.setTimeout(() => setAppToast(null), 1900);
+  }, []);
 
   // Lock down native browser behaviors inside Tauri window
   useEffect(() => {
@@ -85,7 +104,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Apply theme attribute to root html element
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
   }, [settings.theme]);
@@ -121,7 +139,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Initial load
   useEffect(() => {
     (async () => {
       try {
@@ -178,7 +195,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handlePlayVideo = useCallback(
-    (video: VideoFeedItem, nextQueue?: VideoFeedItem[]) => {
+    (video: VideoFeedItem, nextQueue?: VideoFeedItem[], audioOnly = false) => {
       cancelScheduledPrefetch();
       pushToSessionHistory(activeVideoRef.current, video.videoId);
       const hist = historyMap.get(video.videoId);
@@ -187,6 +204,7 @@ export const App: React.FC = () => {
           ? Math.floor(hist.positionMs / 1000)
           : 0;
       setInitialPositionSec(resumeSec);
+      setStartAudioOnly(audioOnly);
       setActiveVideo(video);
       setPlayerMinimized(false);
       if (nextQueue) {
@@ -217,6 +235,7 @@ export const App: React.FC = () => {
       const filtered = prev.filter((v) => v.videoId !== video.videoId);
       return playNext ? [video, ...filtered] : [...filtered, video];
     });
+    flashAppToast(playNext ? "Playing next" : "Added to queue");
   };
 
   const handlePlayNext = useCallback(() => {
@@ -225,6 +244,7 @@ export const App: React.FC = () => {
       const [next, ...rest] = prev;
       pushToSessionHistory(activeVideoRef.current, next.videoId);
       setInitialPositionSec(0);
+      setStartAudioOnly(false);
       setActiveVideo(next);
       return rest;
     });
@@ -239,6 +259,7 @@ export const App: React.FC = () => {
         setQueue((q) => [current, ...q.filter((v) => v.videoId !== current.videoId)]);
       }
       setInitialPositionSec(0);
+      setStartAudioOnly(false);
       setActiveVideo(prevVideo);
       return restHist;
     });
@@ -258,6 +279,19 @@ export const App: React.FC = () => {
 
   const handleClearQueue = useCallback(() => {
     setQueue([]);
+  }, []);
+
+  const openChannelProfile = useCallback((channelId: string, name?: string) => {
+    if (!channelId) return;
+    if (activeVideoRef.current) {
+      setPlayerMinimized(true);
+    }
+    setSelectedChannelProfile({ channelId, name });
+    setTab("channels");
+  }, []);
+
+  const openVideoContextMenu = useCallback((video: VideoFeedItem, e: React.MouseEvent) => {
+    setVideoMenu({ video, x: e.clientX, y: e.clientY });
   }, []);
 
   const handleUnlockSubmit = async (e: React.FormEvent) => {
@@ -308,7 +342,10 @@ export const App: React.FC = () => {
             <nav className="nav-group">
               <button
                 className={`nav-btn ${tab === "feed" ? "active" : ""}`}
-                onClick={() => setTab("feed")}
+                onClick={() => {
+                  setSelectedChannelProfile(null);
+                  setTab("feed");
+                }}
               >
                 <span className="nav-btn-left">
                   <Radio size={15} /> Feed
@@ -318,7 +355,10 @@ export const App: React.FC = () => {
 
               <button
                 className={`nav-btn ${tab === "channels" ? "active" : ""}`}
-                onClick={() => setTab("channels")}
+                onClick={() => {
+                  setSelectedChannelProfile(null);
+                  setTab("channels");
+                }}
               >
                 <span className="nav-btn-left">
                   <Tv size={15} /> Channels
@@ -331,7 +371,10 @@ export const App: React.FC = () => {
 
               <button
                 className={`nav-btn ${tab === "playlists" ? "active" : ""}`}
-                onClick={() => setTab("playlists")}
+                onClick={() => {
+                  setSelectedChannelProfile(null);
+                  setTab("playlists");
+                }}
               >
                 <span className="nav-btn-left">
                   <ListVideo size={15} /> Playlists
@@ -343,7 +386,10 @@ export const App: React.FC = () => {
 
               <button
                 className={`nav-btn ${tab === "history" ? "active" : ""}`}
-                onClick={() => setTab("history")}
+                onClick={() => {
+                  setSelectedChannelProfile(null);
+                  setTab("history");
+                }}
               >
                 <span className="nav-btn-left">
                   <History size={15} /> History
@@ -353,7 +399,10 @@ export const App: React.FC = () => {
 
               <button
                 className={`nav-btn ${tab === "settings" ? "active" : ""}`}
-                onClick={() => setTab("settings")}
+                onClick={() => {
+                  setSelectedChannelProfile(null);
+                  setTab("settings");
+                }}
               >
                 <span className="nav-btn-left">
                   <Settings size={15} /> Settings
@@ -381,14 +430,27 @@ export const App: React.FC = () => {
                       Chronological uploads from your active channels only.
                     </p>
                   </div>
-                  <button
-                    className="btn"
-                    onClick={refreshFeed}
-                    disabled={feedLoading}
-                  >
-                    <RefreshCw size={14} className={feedLoading ? "spin" : ""} />
-                    {feedLoading ? "Refreshing..." : "Refresh Feed"}
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {selectedChannelId !== "all" && (
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => {
+                          const ch = activeChannels.find((c) => c.channelId === selectedChannelId);
+                          openChannelProfile(selectedChannelId, ch?.name);
+                        }}
+                      >
+                        <ExternalLink size={13} /> Open Channel
+                      </button>
+                    )}
+                    <button
+                      className="btn"
+                      onClick={refreshFeed}
+                      disabled={feedLoading}
+                    >
+                      <RefreshCw size={14} className={feedLoading ? "spin" : ""} />
+                      {feedLoading ? "Refreshing..." : "Refresh Feed"}
+                    </button>
+                  </div>
                 </div>
 
                 {activeChannels.length > 0 && (
@@ -404,6 +466,8 @@ export const App: React.FC = () => {
                         key={ch.channelId}
                         className={`pill ${selectedChannelId === ch.channelId ? "active" : ""}`}
                         onClick={() => setSelectedChannelId(ch.channelId)}
+                        onDoubleClick={() => openChannelProfile(ch.channelId, ch.name)}
+                        title="Click to filter · Double-click to open channel"
                       >
                         {ch.name}
                       </button>
@@ -454,6 +518,10 @@ export const App: React.FC = () => {
                           tabIndex={0}
                           onMouseEnter={() => scheduleVideoPrefetch(item.videoId)}
                           onMouseLeave={cancelScheduledPrefetch}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            openVideoContextMenu(item, e);
+                          }}
                           onClick={() => handlePlayVideo(item)}
                         >
                           <div className="thumb-wrap">
@@ -472,18 +540,19 @@ export const App: React.FC = () => {
                           <div className="video-card-body">
                             <div className="video-card-title">{item.title}</div>
                             <div className="video-card-meta">
-                              <span
-                                style={{
-                                  whiteSpace: "nowrap",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
+                              <button
+                                type="button"
+                                className="channel-inline-link"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openChannelProfile(item.channelId, item.channelName);
                                 }}
                               >
                                 {item.channelName}
                                 {item.publishedAt
                                   ? ` · ${formatRelativeDate(item.publishedAt)}`
                                   : ""}
-                              </span>
+                              </button>
                               <div
                                 className="video-card-actions"
                                 onClick={(e) => e.stopPropagation()}
@@ -502,6 +571,13 @@ export const App: React.FC = () => {
                                 >
                                   <ListPlus size={14} />
                                 </button>
+                                <button
+                                  className="btn btn-ghost btn-sm"
+                                  title="More options"
+                                  onClick={(e) => openVideoContextMenu(item, e)}
+                                >
+                                  <MoreVertical size={14} />
+                                </button>
                               </div>
                             </div>
                           </div>
@@ -513,28 +589,59 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {tab === "channels" && (
-              <ChannelsView
-                channels={channels}
-                hasPassword={settings.hasPassword}
-                onRequireUnlock={(action) => {
-                  setUnlockError(null);
-                  setUnlockPassword("");
-                  setUnlockAction(() => action);
-                }}
-                onChannelsChanged={async () => {
-                  await refreshChannels();
-                  await refreshFeed();
-                }}
-              />
-            )}
+            {tab === "channels" &&
+              (selectedChannelProfile ? (
+                <ChannelDetailsView
+                  channelId={selectedChannelProfile.channelId}
+                  initialName={selectedChannelProfile.name}
+                  channels={channels}
+                  hideShorts={settings.hideShorts}
+                  hasPassword={settings.hasPassword}
+                  onBack={() => setSelectedChannelProfile(null)}
+                  onRequireUnlock={(action) => {
+                    setUnlockError(null);
+                    setUnlockPassword("");
+                    setUnlockAction(() => action);
+                  }}
+                  onChannelsChanged={async () => {
+                    await refreshChannels();
+                    await refreshFeed();
+                  }}
+                  onPlayVideo={(v, nextQ) => handlePlayVideo(v, nextQ, false)}
+                  onAddToQueue={handleAddToQueue}
+                  onOpenVideoMenu={openVideoContextMenu}
+                  onOpenPlaylist={(playlistId) => {
+                    setPendingPlaylistId(playlistId);
+                    setSelectedChannelProfile(null);
+                    setTab("playlists");
+                  }}
+                />
+              ) : (
+                <ChannelsView
+                  channels={channels}
+                  hasPassword={settings.hasPassword}
+                  onRequireUnlock={(action) => {
+                    setUnlockError(null);
+                    setUnlockPassword("");
+                    setUnlockAction(() => action);
+                  }}
+                  onChannelsChanged={async () => {
+                    await refreshChannels();
+                    await refreshFeed();
+                  }}
+                  onOpenChannelDetails={openChannelProfile}
+                />
+              ))}
 
             {tab === "playlists" && (
               <PlaylistsView
                 youtubePlaylists={youtubePlaylists}
                 localPlaylists={localPlaylists}
+                initialPlaylistId={pendingPlaylistId}
+                onInitialPlaylistConsumed={() => setPendingPlaylistId(null)}
                 onRefreshPlaylists={refreshPlaylists}
-                onPlayVideo={handlePlayVideo}
+                onPlayVideo={(v, nextQ) => handlePlayVideo(v, nextQ, false)}
+                onOpenVideoMenu={openVideoContextMenu}
               />
             )}
 
@@ -570,8 +677,25 @@ export const App: React.FC = () => {
                     {history.map((h) => {
                       const pct =
                         h.durationMs > 0 ? Math.min(100, (h.positionMs / h.durationMs) * 100) : 0;
+                      const asVideo: VideoFeedItem = {
+                        videoId: h.videoId,
+                        title: h.title,
+                        channelName: h.channelName,
+                        channelId: h.channelId,
+                        thumbnailUrl: h.thumbnailUrl,
+                        publishedAt: "",
+                        durationSeconds: Math.floor(h.durationMs / 1000),
+                        isShort: false,
+                      };
                       return (
-                        <div key={h.videoId} className="list-row">
+                        <div
+                          key={h.videoId}
+                          className="list-row"
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            openVideoContextMenu(asVideo, e);
+                          }}
+                        >
                           <button
                             style={{
                               flex: 1,
@@ -583,17 +707,7 @@ export const App: React.FC = () => {
                             }}
                             onMouseEnter={() => scheduleVideoPrefetch(h.videoId)}
                             onMouseLeave={cancelScheduledPrefetch}
-                            onClick={() =>
-                              handlePlayVideo({
-                                videoId: h.videoId,
-                                title: h.title,
-                                channelName: h.channelName,
-                                channelId: h.channelId,
-                                thumbnailUrl: h.thumbnailUrl,
-                                publishedAt: "",
-                                isShort: false,
-                              })
-                            }
+                            onClick={() => handlePlayVideo(asVideo)}
                           >
                             <div
                               style={{
@@ -625,6 +739,13 @@ export const App: React.FC = () => {
                               </div>
                             </div>
                           </button>
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            title="More options"
+                            onClick={(e) => openVideoContextMenu(asVideo, e)}
+                          >
+                            <MoreVertical size={14} />
+                          </button>
                         </div>
                       );
                     })}
@@ -653,6 +774,7 @@ export const App: React.FC = () => {
               defaultQuality={settings.defaultQuality}
               defaultSpeed={settings.defaultPlaybackSpeed}
               initialPositionSec={initialPositionSec}
+              initialAudioOnly={startAudioOnly}
               localPlaylists={localPlaylists}
               onMinimize={() => setPlayerMinimized(true)}
               onExpand={() => setPlayerMinimized(false)}
@@ -671,12 +793,44 @@ export const App: React.FC = () => {
               onPlayPrevious={handlePlayPrevious}
               onShuffleQueue={handleShuffleQueue}
               onClearQueue={handleClearQueue}
+              onOpenChannel={openChannelProfile}
               onLocalPlaylistUpdated={refreshPlaylists}
               onHistoryUpdated={refreshHistory}
             />
           )}
         </div>
       )}
+
+      <VideoContextMenu
+        target={videoMenu}
+        localPlaylists={localPlaylists}
+        onClose={() => setVideoMenu(null)}
+        onPlay={(v) => handlePlayVideo(v, undefined, false)}
+        onPlayAudioOnly={(v) => handlePlayVideo(v, undefined, true)}
+        onPlayNext={(v) => handleAddToQueue(v, true)}
+        onAddToQueue={(v) => handleAddToQueue(v, false)}
+        onSaveToPlaylist={async (v, playlistId, playlistName) => {
+          await bridge.addVideoToLocalPlaylist({
+            playlistId,
+            videoId: v.videoId,
+            title: v.title,
+            channelName: v.channelName,
+            channelId: v.channelId,
+            thumbnailUrl: v.thumbnailUrl,
+            durationSeconds: Math.floor(v.durationSeconds || 0),
+            addedAt: Date.now(),
+          });
+          await refreshPlaylists();
+          flashAppToast(`Saved to ${playlistName}`);
+        }}
+        onOpenChannel={openChannelProfile}
+        onCopyLink={(v) => {
+          void navigator.clipboard?.writeText(`https://www.youtube.com/watch?v=${v.videoId}`);
+          flashAppToast("Link copied");
+        }}
+      />
+
+      {appToast && <div className="app-toast">{appToast}</div>}
 
       {unlockAction && (
         <div className="modal-overlay" onClick={() => setUnlockAction(null)}>

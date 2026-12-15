@@ -4,6 +4,8 @@ import type {
   AppSettings,
   BackupBundle,
   Channel,
+  ChannelTabKey,
+  ChannelTabPage,
   LocalPlaylist,
   LocalPlaylistVideo,
   ResolvedChannel,
@@ -262,6 +264,21 @@ export const bridge = {
       handle: `@${cleaned.toLowerCase().replace(/\s+/g, "")}`,
       thumbnailUrl: null,
     };
+  },
+
+  async fetchChannelTab(
+    channelId: string,
+    tab: ChannelTabKey,
+    cursor?: string | null
+  ): Promise<ChannelTabPage> {
+    if (isTauri()) {
+      return invoke<ChannelTabPage>("fetch_channel_tab", {
+        channelId,
+        tab,
+        cursor: cursor ?? null,
+      });
+    }
+    return { videos: [], playlists: [], nextCursor: null };
   },
 
   async searchChannels(query: string): Promise<ResolvedChannel[]> {

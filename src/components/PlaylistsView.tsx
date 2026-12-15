@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { FolderPlus, ListVideo, Loader2, Play, Plus, Trash2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { FolderPlus, ListVideo, Loader2, MoreVertical, Play, Plus, Trash2 } from "lucide-react";
 import type { LocalPlaylist, LocalPlaylistVideo, VideoFeedItem, YouTubePlaylist } from "../types";
 import { bridge } from "../lib/bridge";
 import { formatPlayerTime } from "../lib/format";
@@ -8,15 +8,21 @@ import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch"
 interface PlaylistsViewProps {
   youtubePlaylists: YouTubePlaylist[];
   localPlaylists: LocalPlaylist[];
+  initialPlaylistId?: string | null;
+  onInitialPlaylistConsumed?: () => void;
   onRefreshPlaylists: () => Promise<void>;
   onPlayVideo: (video: VideoFeedItem, nextQueue?: VideoFeedItem[]) => void;
+  onOpenVideoMenu: (video: VideoFeedItem, e: React.MouseEvent) => void;
 }
 
 export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   youtubePlaylists,
   localPlaylists,
+  initialPlaylistId,
+  onInitialPlaylistConsumed,
   onRefreshPlaylists,
   onPlayVideo,
+  onOpenVideoMenu,
 }) => {
   const [ytInput, setYtInput] = useState("");
   const [localName, setLocalName] = useState("");
@@ -26,6 +32,26 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   const [selectedTitle, setSelectedTitle] = useState<string | null>(null);
   const [selectedLocalId, setSelectedLocalId] = useState<string | null>(null);
   const [videos, setVideos] = useState<VideoFeedItem[]>([]);
+
+  useEffect(() => {
+    if (!initialPlaylistId) return;
+    setLoading(true);
+    setError(null);
+    bridge
+      .resolvePlaylist(initialPlaylistId)
+      .then((resolved) => {
+        setSelectedTitle(resolved.name);
+        setSelectedLocalId(null);
+        setVideos(resolved.videos);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        setLoading(false);
+        onInitialPlaylistConsumed?.();
+      });
+  }, [initialPlaylistId, onInitialPlaylistConsumed]);
 
   const handleAddYouTubePlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,7 +157,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
               placeholder="Paste YouTube playlist URL or PL... ID"
             />
             <button type="submit" className="btn btn-primary" disabled={loading}>
-              {loading ? <Loader2 size={14} /> : <Plus size={14} />} Add
+              {loading ? <Loader2 size={14} className="spin" /> : <Plus size={14} />} Add
             </button>
           </form>
 
@@ -254,7 +280,14 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
           ) : (
             <div className="row-list">
               {videos.map((v, idx) => (
-                <div key={v.videoId} className="list-row">
+                <div
+                  key={v.videoId}
+                  className="list-row"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    onOpenVideoMenu(v, e);
+                  }}
+                >
                   <button
                     style={{
                       flex: 1,
@@ -291,14 +324,23 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                       </div>
                     </div>
                   </button>
-                  {selectedLocalId && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                     <button
                       className="btn btn-ghost btn-sm"
-                      onClick={() => removeLocalVideo(v.videoId)}
+                      title="More options"
+                      onClick={(e) => onOpenVideoMenu(v, e)}
                     >
-                      <Trash2 size={13} />
+                      <MoreVertical size={13} />
                     </button>
-                  )}
+                    {selectedLocalId && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => removeLocalVideo(v.videoId)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
