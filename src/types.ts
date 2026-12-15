@@ -31,11 +31,32 @@ export interface VideoChapter {
   endSeconds: number;
 }
 
+export interface ByteRange {
+  start: number;
+  end: number;
+}
+
+export interface AudioTrack {
+  id: string;
+  url: string;
+  mimeType: string;
+  codecs: string;
+  bitrate: number;
+  initRange?: ByteRange | null;
+  indexRange?: ByteRange | null;
+}
+
 export interface StreamOption {
   id: string;
   label: string;
   height: number;
+  width?: number | null;
   fps?: number | null;
+  bitrate?: number | null;
+  mimeType?: string | null;
+  codecs?: string | null;
+  initRange?: ByteRange | null;
+  indexRange?: ByteRange | null;
   videoUrl: string;
   audioUrl?: string | null;
   isMuxed: boolean;
@@ -53,6 +74,7 @@ export interface ResolvedVideoStream {
   description?: string | null;
   chapters: VideoChapter[];
   streams: StreamOption[];
+  audioTracks?: AudioTrack[];
 }
 
 export interface YouTubePlaylist {

@@ -1,11 +1,12 @@
 use rustypipe::client::{ClientType, RustyPipe};
 use rustypipe::model::richtext::ToPlaintext;
 use rustypipe::model::{
-    AudioFormat, ChannelItem, Thumbnail, UrlTarget, VideoCodec, VideoFormat, VideoPlayer,
+    AudioFormat, ChannelItem, Thumbnail, UrlTarget, VideoFormat, VideoPlayer,
 };
 use rustypipe::param::search_filter::{ItemType, SearchFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -60,11 +61,36 @@ pub struct VideoChapter {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ByteRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTrack {
+    pub id: String,
+    pub url: String,
+    pub mime_type: String,
+    pub codecs: String,
+    pub bitrate: u64,
+    pub init_range: Option<ByteRange>,
+    pub index_range: Option<ByteRange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamOption {
     pub id: String,
     pub label: String,
     pub height: i64,
+    pub width: Option<i64>,
     pub fps: Option<i64>,
+    pub bitrate: Option<u64>,
+    pub mime_type: Option<String>,
+    pub codecs: Option<String>,
+    pub init_range: Option<ByteRange>,
+    pub index_range: Option<ByteRange>,
     pub video_url: String,
     pub audio_url: Option<String>,
     pub is_muxed: bool,
@@ -84,6 +110,7 @@ pub struct ResolvedVideoStream {
     pub description: Option<String>,
     pub chapters: Vec<VideoChapter>,
     pub streams: Vec<StreamOption>,
+    pub audio_tracks: Vec<AudioTrack>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +133,8 @@ pub struct YtDlpStatus {
     pub botguard_path: Option<String>,
     pub botguard_install_dir: String,
 }
+
+type ItagRangeMap = HashMap<String, (ByteRange, ByteRange)>;
 
 /// Locates `rustypipe-botguard` sidecar next to the app executable, inside
 /// `%APPDATA%\com.selecttube.desktop\bin\`, or on the system `PATH`.
@@ -617,7 +646,7 @@ async fn search_channels_yt_dlp(query: &str) -> Result<Vec<ResolvedChannel>, Str
     .await?;
 
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut candidates = Vec::new();
 
     if let Some(entries) = v.get("entries").and_then(|e| e.as_array()) {
@@ -830,6 +859,42 @@ async fn resolve_playlist_yt_dlp(input: &str) -> Result<ResolvedPlaylist, String
     })
 }
 
+fn parse_mime_and_codecs(mime: &str, fallback_mime: &str, fallback_codec: &str) -> (String, String) {
+    let mime_type = mime
+        .split(';')
+        .next()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_mime)
+        .to_string();
+
+    let codecs = mime
+        .find("codecs=\"")
+        .and_then(|idx| {
+            let rest = &mime[idx + 8..];
+            rest.find('"').map(|end| rest[..end].trim().to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_codec.to_string());
+
+    (mime_type, codecs)
+}
+
+/// Codec preference rank for WebView2 hardware-accelerated decoding:
+/// H.264 (avc1) > VP9 (vp9/vp09) > AV1 (av01) > other.
+fn video_codec_rank(codecs: &str) -> u8 {
+    let lower = codecs.to_ascii_lowercase();
+    if lower.starts_with("avc1") {
+        3
+    } else if lower.starts_with("vp9") || lower.starts_with("vp09") {
+        2
+    } else if lower.starts_with("av01") {
+        1
+    } else {
+        0
+    }
+}
+
 async fn verify_stream_playable(url: &str) -> bool {
     match shared_http_client()
         .get(url)
@@ -846,7 +911,83 @@ async fn verify_stream_playable(url: &str) -> bool {
     }
 }
 
-/// Resolves direct playable video/audio stream URLs + chapters for a video ID.
+/// Parses ISO-BMFF top-level boxes (`ftyp`, `moov`, `sidx`) from the first 8KB of an MP4/M4A
+/// stream to recover exact DASH `initRange` and `indexRange` when yt-dlp metadata omits them.
+async fn probe_mp4_dash_ranges(url: &str) -> Option<(ByteRange, ByteRange)> {
+    let resp = shared_http_client()
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-8191")
+        .timeout(Duration::from_millis(2500))
+        .send()
+        .await
+        .ok()?;
+    if resp.status() != reqwest::StatusCode::OK
+        && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT
+    {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    let mut offset: usize = 0;
+    let mut init_end: Option<u64> = None;
+
+    while offset + 8 <= bytes.len() {
+        let size32 = u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as u64;
+        let box_type = &bytes[offset + 4..offset + 8];
+        let box_size: u64 = if size32 == 1 {
+            if offset + 16 > bytes.len() {
+                break;
+            }
+            u64::from_be_bytes([
+                bytes[offset + 8],
+                bytes[offset + 9],
+                bytes[offset + 10],
+                bytes[offset + 11],
+                bytes[offset + 12],
+                bytes[offset + 13],
+                bytes[offset + 14],
+                bytes[offset + 15],
+            ])
+        } else {
+            size32
+        };
+
+        if box_size < 8 {
+            break;
+        }
+
+        let box_start = offset as u64;
+        let box_end = box_start.saturating_add(box_size).saturating_sub(1);
+
+        if box_type == b"moov" {
+            init_end = Some(box_end);
+        } else if box_type == b"sidx" {
+            let init = ByteRange {
+                start: 0,
+                end: init_end.unwrap_or_else(|| box_start.saturating_sub(1)),
+            };
+            let index = ByteRange {
+                start: box_start,
+                end: box_end,
+            };
+            return Some((init, index));
+        }
+
+        let next = box_start.saturating_add(box_size);
+        if next > bytes.len() as u64 {
+            break;
+        }
+        offset = next as usize;
+    }
+
+    None
+}
+
+/// Resolves direct playable video/audio stream URLs + DASH byte ranges + chapters for a video ID.
 /// Uses native Rust InnerTube (`rustypipe`) first (with BotGuard PO tokens when installed),
 /// falling back to `yt-dlp` on timeout, error, or 403 playability probe failure.
 pub async fn resolve_video_stream(
@@ -859,15 +1000,22 @@ pub async fn resolve_video_stream(
     } else {
         Duration::from_secs(4)
     };
-    if let Ok(Ok(res)) = tokio::time::timeout(
+    let mut itag_ranges: ItagRangeMap = HashMap::new();
+
+    match tokio::time::timeout(
         fast_timeout,
         resolve_video_stream_fast(rp, video_id, has_botguard),
     )
     .await
     {
-        return Ok(res);
+        Ok(Ok(res)) => return Ok(res),
+        Ok(Err((_, ranges))) => {
+            itag_ranges = ranges;
+        }
+        Err(_) => {}
     }
-    let stream = resolve_video_stream_yt_dlp(video_id).await?;
+
+    let stream = resolve_video_stream_yt_dlp(video_id, &itag_ranges).await?;
     Ok((stream, Duration::from_secs(4 * 3600)))
 }
 
@@ -875,7 +1023,7 @@ async fn resolve_video_stream_fast(
     rp: &RustyPipe,
     video_id: &str,
     has_botguard: bool,
-) -> Result<(ResolvedVideoStream, Duration), String> {
+) -> Result<(ResolvedVideoStream, Duration), (String, ItagRangeMap)> {
     let vid = video_id.trim();
     let clients: &[ClientType] = if has_botguard {
         &[ClientType::Desktop, ClientType::Tv, ClientType::Ios]
@@ -886,21 +1034,106 @@ async fn resolve_video_stream_fast(
     let q2 = rp.query();
     let (player_res, details_res) =
         tokio::join!(q1.player_from_clients(vid, clients), q2.video_details(vid));
-    let player: VideoPlayer = player_res.map_err(|e| e.to_string())?;
+    let player: VideoPlayer = player_res.map_err(|e| (e.to_string(), HashMap::new()))?;
     let details_opt = details_res.ok();
 
-    let best_audio_url = player
-        .audio_streams
-        .iter()
-        .filter(|a| !a.url.is_empty() && matches!(a.format, AudioFormat::M4a | AudioFormat::Webm))
-        .max_by_key(|a| {
-            let pref = if matches!(a.format, AudioFormat::M4a) { 1u32 } else { 0u32 };
-            (pref, a.bitrate)
-        })
-        .map(|a| a.url.clone());
+    // Capture exact DASH init/index byte ranges by itag so even if URLs 403 and
+    // we fall back to yt-dlp, yt-dlp streams still get instant zero-cost DASH ranges.
+    let mut itag_ranges: ItagRangeMap = HashMap::new();
+    for vs in &player.video_only_streams {
+        if let (Some(init), Some(index)) = (&vs.init_range, &vs.index_range) {
+            itag_ranges.insert(
+                vs.itag.to_string(),
+                (
+                    ByteRange {
+                        start: init.start as u64,
+                        end: init.end as u64,
+                    },
+                    ByteRange {
+                        start: index.start as u64,
+                        end: index.end as u64,
+                    },
+                ),
+            );
+        }
+    }
+    for a in &player.audio_streams {
+        if let (Some(init), Some(index)) = (&a.init_range, &a.index_range) {
+            itag_ranges.insert(
+                a.itag.to_string(),
+                (
+                    ByteRange {
+                        start: init.start as u64,
+                        end: init.end as u64,
+                    },
+                    ByteRange {
+                        start: index.start as u64,
+                        end: index.end as u64,
+                    },
+                ),
+            );
+        }
+    }
 
-    let mut by_height: std::collections::BTreeMap<i64, StreamOption> =
-        std::collections::BTreeMap::new();
+    // Pick best M4A and best WebM audio tracks (M4A first for universal WebView2 decode)
+    let mut best_m4a: Option<AudioTrack> = None;
+    let mut best_webm_audio: Option<AudioTrack> = None;
+    for a in &player.audio_streams {
+        if a.url.is_empty() || !matches!(a.format, AudioFormat::M4a | AudioFormat::Webm) {
+            continue;
+        }
+        let is_m4a = matches!(a.format, AudioFormat::M4a);
+        let (mime_type, codecs) = parse_mime_and_codecs(
+            &a.mime,
+            if is_m4a { "audio/mp4" } else { "audio/webm" },
+            if is_m4a { "mp4a.40.2" } else { "opus" },
+        );
+        let track = AudioTrack {
+            id: a.itag.to_string(),
+            url: a.url.clone(),
+            mime_type,
+            codecs,
+            bitrate: a.bitrate as u64,
+            init_range: a.init_range.as_ref().map(|r| ByteRange {
+                start: r.start as u64,
+                end: r.end as u64,
+            }),
+            index_range: a.index_range.as_ref().map(|r| ByteRange {
+                start: r.start as u64,
+                end: r.end as u64,
+            }),
+        };
+        let slot = if is_m4a {
+            &mut best_m4a
+        } else {
+            &mut best_webm_audio
+        };
+        let replace = match slot {
+            None => true,
+            Some(existing) => {
+                let cand_dash = track.init_range.is_some() && track.index_range.is_some();
+                let ex_dash = existing.init_range.is_some() && existing.index_range.is_some();
+                (cand_dash, track.bitrate) > (ex_dash, existing.bitrate)
+            }
+        };
+        if replace {
+            *slot = Some(track);
+        }
+    }
+
+    let mut audio_tracks = Vec::new();
+    if let Some(m4a) = best_m4a {
+        audio_tracks.push(m4a);
+    }
+    if let Some(webm) = best_webm_audio {
+        audio_tracks.push(webm);
+    }
+    let has_dash_audio = audio_tracks
+        .iter()
+        .any(|a| a.init_range.is_some() && a.index_range.is_some());
+    let best_audio_url = audio_tracks.first().map(|a| a.url.clone());
+
+    let mut by_height: BTreeMap<i64, StreamOption> = BTreeMap::new();
 
     for (is_muxed, vs) in player
         .video_streams
@@ -923,12 +1156,51 @@ async fn resolve_video_stream_fast(
         if !is_muxed && best_audio_url.is_none() {
             continue;
         }
-        let is_avc = matches!(vs.codec, VideoCodec::Avc1);
+        let (mime_type, codecs) = parse_mime_and_codecs(
+            &vs.mime,
+            if ext == "mp4" {
+                "video/mp4"
+            } else {
+                "video/webm"
+            },
+            if ext == "mp4" { "avc1.640028" } else { "vp9" },
+        );
+        let init_range = if is_muxed {
+            None
+        } else {
+            vs.init_range.as_ref().map(|r| ByteRange {
+                start: r.start as u64,
+                end: r.end as u64,
+            })
+        };
+        let index_range = if is_muxed {
+            None
+        } else {
+            vs.index_range.as_ref().map(|r| ByteRange {
+                start: r.start as u64,
+                end: r.end as u64,
+            })
+        };
+
         let candidate = StreamOption {
             id: vs.itag.to_string(),
             label: format!("{}p{}", height, if is_muxed { "" } else { " HD" }),
             height,
+            width: if vs.width > 0 {
+                Some(vs.width as i64)
+            } else {
+                None
+            },
             fps: Some(vs.fps as i64),
+            bitrate: if vs.bitrate > 0 {
+                Some(vs.bitrate as u64)
+            } else {
+                None
+            },
+            mime_type: Some(mime_type),
+            codecs: Some(codecs),
+            init_range,
+            index_range,
             video_url: vs.url.clone(),
             audio_url: if is_muxed { None } else { best_audio_url.clone() },
             is_muxed,
@@ -938,12 +1210,24 @@ async fn resolve_video_stream_fast(
         let replace = match by_height.get(&height) {
             None => true,
             Some(existing) => {
-                if candidate.is_muxed && !existing.is_muxed {
-                    true
-                } else if !candidate.is_muxed && existing.is_muxed {
-                    false
+                let cand_dash = has_dash_audio
+                    && !candidate.is_muxed
+                    && candidate.init_range.is_some()
+                    && candidate.index_range.is_some();
+                let ex_dash = has_dash_audio
+                    && !existing.is_muxed
+                    && existing.init_range.is_some()
+                    && existing.index_range.is_some();
+                let cand_rank = video_codec_rank(candidate.codecs.as_deref().unwrap_or(""));
+                let ex_rank = video_codec_rank(existing.codecs.as_deref().unwrap_or(""));
+                if cand_dash != ex_dash {
+                    cand_dash
+                } else if !cand_dash && candidate.is_muxed != existing.is_muxed {
+                    candidate.is_muxed
+                } else if cand_rank != ex_rank {
+                    cand_rank > ex_rank
                 } else {
-                    is_avc && existing.ext != "mp4"
+                    candidate.fps.unwrap_or(0) > existing.fps.unwrap_or(0)
                 }
             }
         };
@@ -954,7 +1238,7 @@ async fn resolve_video_stream_fast(
 
     let streams: Vec<StreamOption> = by_height.into_values().rev().collect();
     if streams.is_empty() {
-        return Err("No playable streams from rustypipe".to_string());
+        return Err(("No playable streams from rustypipe".to_string(), itag_ranges));
     }
 
     // Verify top video stream (and paired audio stream in parallel if split) returns 200/206
@@ -971,7 +1255,10 @@ async fn resolve_video_stream_fast(
         None => verify_stream_playable(&probe_target.video_url).await,
     };
     if !playable {
-        return Err("rustypipe stream probe failed (non-200/206)".to_string());
+        return Err((
+            "rustypipe stream probe failed (non-200/206)".to_string(),
+            itag_ranges,
+        ));
     }
 
     let duration_seconds = player.details.duration as f64;
@@ -1034,12 +1321,16 @@ async fn resolve_video_stream_fast(
             description,
             chapters,
             streams,
+            audio_tracks,
         },
         Duration::from_secs(ttl_secs),
     ))
 }
 
-async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStream, String> {
+async fn resolve_video_stream_yt_dlp(
+    video_id: &str,
+    itag_ranges: &ItagRangeMap,
+) -> Result<ResolvedVideoStream, String> {
     let url = format!("https://www.youtube.com/watch?v={}", video_id.trim());
     let raw = run_yt_dlp_json(&["-J", "--no-playlist", "--no-warnings", &url]).await?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
@@ -1094,39 +1385,92 @@ async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStre
         }
     }
 
-    // Parse formats into best audio + adaptive video options + muxed fallback
     let formats = v
         .get("formats")
         .and_then(|f| f.as_array())
         .cloned()
         .unwrap_or_default();
 
-    let best_audio_url = formats
-        .iter()
-        .filter(|f| {
-            let vcodec = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");
-            let acodec = f.get("acodec").and_then(|x| x.as_str()).unwrap_or("none");
-            let ext = f.get("ext").and_then(|x| x.as_str()).unwrap_or("");
-            let proto = f.get("protocol").and_then(|x| x.as_str()).unwrap_or("");
-            vcodec == "none"
-                && acodec != "none"
-                && (ext == "m4a" || ext == "webm")
-                && (proto == "https" || proto == "http")
-                && f.get("url").and_then(|u| u.as_str()).is_some()
-        })
-        .max_by(|a, b| {
-            let a_ext = a.get("ext").and_then(|x| x.as_str()).unwrap_or("");
-            let b_ext = b.get("ext").and_then(|x| x.as_str()).unwrap_or("");
-            let a_pref = if a_ext == "m4a" { 1 } else { 0 };
-            let b_pref = if b_ext == "m4a" { 1 } else { 0 };
-            let a_abr = a.get("abr").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            let b_abr = b.get("abr").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            (a_pref, a_abr as i64).cmp(&(b_pref, b_abr as i64))
-        })
-        .and_then(|f| f.get("url").and_then(|u| u.as_str()).map(|s| s.to_string()));
+    // Collect best M4A and best WebM audio tracks
+    let mut best_m4a: Option<AudioTrack> = None;
+    let mut best_webm_audio: Option<AudioTrack> = None;
 
-    let mut by_height: std::collections::BTreeMap<i64, StreamOption> =
-        std::collections::BTreeMap::new();
+    for f in &formats {
+        let vcodec = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");
+        let acodec = f.get("acodec").and_then(|x| x.as_str()).unwrap_or("none");
+        let ext = f.get("ext").and_then(|x| x.as_str()).unwrap_or("");
+        let proto = f.get("protocol").and_then(|x| x.as_str()).unwrap_or("");
+        let url_str = match f.get("url").and_then(|u| u.as_str()) {
+            Some(u) if !u.is_empty() => u,
+            _ => continue,
+        };
+        if vcodec != "none"
+            || acodec == "none"
+            || (ext != "m4a" && ext != "webm")
+            || (proto != "https" && proto != "http")
+        {
+            continue;
+        }
+        let format_id = f
+            .get("format_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("audio")
+            .to_string();
+        let bitrate = f
+            .get("abr")
+            .or_else(|| f.get("tbr"))
+            .and_then(|x| x.as_f64())
+            .map(|kbps| (kbps * 1000.0).round() as u64)
+            .unwrap_or(128_000);
+        let is_m4a = ext == "m4a";
+        let ranges = itag_ranges.get(&format_id);
+        let track = AudioTrack {
+            id: format_id,
+            url: url_str.to_string(),
+            mime_type: if is_m4a {
+                "audio/mp4".to_string()
+            } else {
+                "audio/webm".to_string()
+            },
+            codecs: acodec.to_string(),
+            bitrate,
+            init_range: ranges.map(|(init, _)| init.clone()),
+            index_range: ranges.map(|(_, idx)| idx.clone()),
+        };
+        let slot = if is_m4a {
+            &mut best_m4a
+        } else {
+            &mut best_webm_audio
+        };
+        if slot.as_ref().map(|e| track.bitrate > e.bitrate).unwrap_or(true) {
+            *slot = Some(track);
+        }
+    }
+
+    let mut audio_tracks = Vec::new();
+    if let Some(m4a) = best_m4a {
+        audio_tracks.push(m4a);
+    }
+    if let Some(webm) = best_webm_audio {
+        audio_tracks.push(webm);
+    }
+
+    // If the M4A track is missing DASH ranges (e.g., rustypipe timed out), probe its first 8KB
+    if let Some(m4a) = audio_tracks.iter_mut().find(|a| a.mime_type == "audio/mp4") {
+        if m4a.init_range.is_none() || m4a.index_range.is_none() {
+            if let Some((init, idx)) = probe_mp4_dash_ranges(&m4a.url).await {
+                m4a.init_range = Some(init);
+                m4a.index_range = Some(idx);
+            }
+        }
+    }
+
+    let has_dash_audio = audio_tracks
+        .iter()
+        .any(|a| a.init_range.is_some() && a.index_range.is_some());
+    let best_audio_url = audio_tracks.first().map(|a| a.url.clone());
+
+    let mut by_height: BTreeMap<i64, StreamOption> = BTreeMap::new();
 
     for f in &formats {
         let url_str = match f.get("url").and_then(|u| u.as_str()) {
@@ -1147,29 +1491,49 @@ async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStre
             continue;
         }
         let height = match f.get("height").and_then(|x| x.as_i64()) {
-            Some(h) if h >= 240 && h <= 2160 => h,
+            Some(h) if (240..=2160).contains(&h) => h,
             _ => continue,
         };
+        let width = f.get("width").and_then(|x| x.as_i64());
         let fps = f.get("fps").and_then(|x| x.as_f64()).map(|x| x.round() as i64);
+        let bitrate = f
+            .get("vbr")
+            .or_else(|| f.get("tbr"))
+            .and_then(|x| x.as_f64())
+            .map(|kbps| (kbps * 1000.0).round() as u64);
         let is_muxed = acodec != "none";
 
         if !is_muxed && best_audio_url.is_none() {
             continue;
         }
 
-        // Prefer H.264/avc1 mp4 for maximum WebView2 hardware-decode compatibility
-        let is_avc = vcodec.starts_with("avc1");
         let format_id = f
             .get("format_id")
             .and_then(|x| x.as_str())
             .unwrap_or("fmt")
             .to_string();
 
+        let ranges = if is_muxed {
+            None
+        } else {
+            itag_ranges.get(&format_id)
+        };
+
         let candidate = StreamOption {
             id: format_id,
             label: format!("{}p{}", height, if is_muxed { "" } else { " HD" }),
             height,
+            width,
             fps,
+            bitrate,
+            mime_type: Some(if ext == "mp4" {
+                "video/mp4".to_string()
+            } else {
+                "video/webm".to_string()
+            }),
+            codecs: Some(vcodec.to_string()),
+            init_range: ranges.map(|(init, _)| init.clone()),
+            index_range: ranges.map(|(_, idx)| idx.clone()),
             video_url: url_str.to_string(),
             audio_url: if is_muxed {
                 None
@@ -1183,13 +1547,27 @@ async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStre
         let replace = match by_height.get(&height) {
             None => true,
             Some(existing) => {
-                // Prefer muxed over split at same height; otherwise prefer mp4 avc1
-                if candidate.is_muxed && !existing.is_muxed {
-                    true
-                } else if !candidate.is_muxed && existing.is_muxed {
-                    false
+                // When DASH audio is ready, prefer adaptive MP4/ranged streams so all
+                // resolutions live in one Shaka DASH manifest.
+                let cand_dash_ready = has_dash_audio
+                    && !candidate.is_muxed
+                    && ((candidate.init_range.is_some() && candidate.index_range.is_some())
+                        || candidate.ext == "mp4");
+                let ex_dash_ready = has_dash_audio
+                    && !existing.is_muxed
+                    && ((existing.init_range.is_some() && existing.index_range.is_some())
+                        || existing.ext == "mp4");
+                let cand_rank = video_codec_rank(candidate.codecs.as_deref().unwrap_or(""));
+                let ex_rank = video_codec_rank(existing.codecs.as_deref().unwrap_or(""));
+
+                if cand_dash_ready != ex_dash_ready {
+                    cand_dash_ready
+                } else if !cand_dash_ready && candidate.is_muxed != existing.is_muxed {
+                    candidate.is_muxed
+                } else if cand_rank != ex_rank {
+                    cand_rank > ex_rank
                 } else {
-                    is_avc && existing.ext != "mp4"
+                    candidate.fps.unwrap_or(0) > existing.fps.unwrap_or(0)
                 }
             }
         };
@@ -1201,6 +1579,30 @@ async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStre
 
     let mut streams: Vec<StreamOption> = by_height.into_values().rev().collect();
 
+    // Concurrently probe MP4 sidx/moov byte ranges for any adaptive MP4 streams missing them
+    if has_dash_audio {
+        let mut probe_tasks = Vec::new();
+        for (idx, s) in streams.iter().enumerate() {
+            if !s.is_muxed
+                && s.ext == "mp4"
+                && (s.init_range.is_none() || s.index_range.is_none())
+            {
+                let url_clone = s.video_url.clone();
+                probe_tasks.push(tokio::spawn(async move {
+                    (idx, probe_mp4_dash_ranges(&url_clone).await)
+                }));
+            }
+        }
+        for handle in probe_tasks {
+            if let Ok((idx, Some((init, index)))) = handle.await {
+                if let Some(stream) = streams.get_mut(idx) {
+                    stream.init_range = Some(init);
+                    stream.index_range = Some(index);
+                }
+            }
+        }
+    }
+
     // Absolute fallback if yt-dlp returned a single direct url
     if streams.is_empty() {
         if let Some(direct) = v.get("url").and_then(|u| u.as_str()) {
@@ -1208,7 +1610,13 @@ async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStre
                 id: "direct".to_string(),
                 label: "Auto".to_string(),
                 height: 720,
+                width: Some(1280),
                 fps: Some(30),
+                bitrate: None,
+                mime_type: Some("video/mp4".to_string()),
+                codecs: None,
+                init_range: None,
+                index_range: None,
                 video_url: direct.to_string(),
                 audio_url: None,
                 is_muxed: true,
@@ -1232,5 +1640,6 @@ async fn resolve_video_stream_yt_dlp(video_id: &str) -> Result<ResolvedVideoStre
         description,
         chapters,
         streams,
+        audio_tracks,
     })
 }

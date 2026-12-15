@@ -1,4 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import shakaModule from "shaka-player/dist/shaka-player.compiled.js";
+import type {
+  ShakaNamespace,
+  ShakaPlayerInstance,
+  ShakaTrack,
+} from "shaka-player/dist/shaka-player.compiled.js";
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -28,10 +34,27 @@ import type {
   VideoFeedItem,
 } from "../../types";
 import { bridge } from "../../lib/bridge";
+import { buildDashManifest } from "../../lib/dashManifest";
 import { formatCountdown, formatPlayerTime } from "../../lib/format";
 import { PlayerScrubber } from "./PlayerScrubber";
 import { PlaybackSpeedDial } from "./PlaybackSpeedDial";
 import { MiniPlayer } from "./MiniPlayer";
+
+const shaka: ShakaNamespace =
+  (shakaModule as unknown as { default?: ShakaNamespace }).default ?? shakaModule;
+
+let shakaPolyfillsInstalled = false;
+function ensureShakaPolyfills(): boolean {
+  try {
+    if (!shakaPolyfillsInstalled) {
+      shaka.polyfill.installAll();
+      shakaPolyfillsInstalled = true;
+    }
+    return shaka.Player.isBrowserSupported();
+  } catch {
+    return false;
+  }
+}
 
 interface PlayerViewProps {
   video: VideoFeedItem;
@@ -74,9 +97,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const shakaPlayerRef = useRef<ShakaPlayerInstance | null>(null);
+  const manifestUrlRef = useRef<string | null>(null);
 
   const [resolved, setResolved] = useState<ResolvedVideoStream | null>(null);
   const [selectedStream, setSelectedStream] = useState<StreamOption | null>(null);
+  const [dashFailed, setDashFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -101,6 +127,15 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const hudTimeoutRef = useRef<number | null>(null);
   const pendingSeekRef = useRef<number>(initialPositionSec);
+  const selectedStreamRef = useRef<StreamOption | null>(null);
+  const speedRef = useRef<number>(speed);
+  const volumeRef = useRef<number>(volume);
+  const mutedRef = useRef<boolean>(muted);
+
+  selectedStreamRef.current = selectedStream;
+  speedRef.current = speed;
+  volumeRef.current = volume;
+  mutedRef.current = muted;
 
   const flashHud = useCallback((msg: string) => {
     setHudText(msg);
@@ -108,13 +143,26 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     hudTimeoutRef.current = window.setTimeout(() => setHudText(null), 900);
   }, []);
 
-  // Resolve video streams via Rust + yt-dlp when videoId changes
+  // Build in-memory DASH manifest whenever resolved video data arrives
+  const dashManifest = useMemo(() => {
+    if (!resolved || dashFailed) return null;
+    if (!ensureShakaPolyfills()) return null;
+    return buildDashManifest(resolved);
+  }, [resolved, dashFailed]);
+
+  const useDashMode = Boolean(
+    dashManifest && selectedStream && dashManifest.videoStreamIds.has(selectedStream.id)
+  );
+  const useLegacySplitAudio = Boolean(!useDashMode && selectedStream?.audioUrl);
+
+  // Resolve video streams via Rust (rustypipe + yt-dlp fallback) when videoId changes
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     setResolved(null);
     setSelectedStream(null);
+    setDashFailed(false);
     setIsEnded(false);
     setCurrentTime(0);
     setDuration(0);
@@ -153,21 +201,130 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     void bridge.prefetchVideoStream(nextId);
   }, [queue[0]?.videoId, resolved, video.videoId]);
 
+  const selectShakaVariantForStream = useCallback(
+    (player: ShakaPlayerInstance, stream: StreamOption) => {
+      const tracks: ShakaTrack[] = player.getVariantTracks();
+      if (!tracks.length) return;
+      const exact =
+        tracks.find((t) => t.originalVideoId === stream.id) ??
+        tracks.find((t) => t.height === stream.height) ??
+        tracks[0];
+      if (exact) {
+        player.selectVariantTrack(exact, true);
+      }
+    },
+    []
+  );
+
+  // Mount & load Shaka Player when in DASH mode (single <video> element, native MSE A/V sync)
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!useDashMode || !dashManifest || !videoEl) {
+      if (shakaPlayerRef.current) {
+        const old = shakaPlayerRef.current;
+        shakaPlayerRef.current = null;
+        void old.destroy().catch(() => {});
+      }
+      if (manifestUrlRef.current) {
+        URL.revokeObjectURL(manifestUrlRef.current);
+        manifestUrlRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const player = new shaka.Player();
+    shakaPlayerRef.current = player;
+
+    const onShakaError = () => {
+      if (!cancelled) {
+        setDashFailed(true);
+      }
+    };
+    player.addEventListener("error", onShakaError);
+
+    const blob = new Blob([dashManifest.xml], { type: "application/dash+xml" });
+    const manifestUrl = URL.createObjectURL(blob);
+    manifestUrlRef.current = manifestUrl;
+
+    (async () => {
+      try {
+        await player.attach(videoEl);
+        if (cancelled) return;
+
+        player.configure({
+          abr: {
+            enabled: false,
+            defaultBandwidthEstimate: 50_000_000,
+          },
+          streaming: {
+            bufferingGoal: 20,
+            rebufferingGoal: 1.5,
+            bufferBehind: 20,
+            retryParameters: {
+              maxAttempts: 3,
+              baseDelay: 500,
+              backoffFactor: 2,
+              timeout: 15_000,
+            },
+          },
+        });
+
+        const startAt = pendingSeekRef.current > 0 ? pendingSeekRef.current : null;
+        await player.load(manifestUrl, startAt, "application/dash+xml");
+        if (cancelled) return;
+
+        pendingSeekRef.current = 0;
+        if (selectedStreamRef.current) {
+          selectShakaVariantForStream(player, selectedStreamRef.current);
+        }
+
+        videoEl.playbackRate = speedRef.current;
+        videoEl.volume = volumeRef.current;
+        videoEl.muted = mutedRef.current;
+
+        try {
+          await videoEl.play();
+          if (!cancelled) setIsPlaying(true);
+        } catch {
+          // ignore autoplay restriction
+        }
+      } catch {
+        if (!cancelled) {
+          setDashFailed(true);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      player.removeEventListener("error", onShakaError);
+      if (shakaPlayerRef.current === player) {
+        shakaPlayerRef.current = null;
+      }
+      void player.destroy().catch(() => {});
+      if (manifestUrlRef.current === manifestUrl) {
+        manifestUrlRef.current = null;
+      }
+      URL.revokeObjectURL(manifestUrl);
+    };
+  }, [useDashMode, dashManifest, selectShakaVariantForStream]);
+
   // Apply playback speed & volume to media elements
   useEffect(() => {
     const v = videoRef.current;
     const a = audioRef.current;
     if (v) {
       v.playbackRate = speed;
-      v.volume = selectedStream?.audioUrl ? 0 : volume;
-      v.muted = selectedStream?.audioUrl ? true : muted;
+      v.volume = useLegacySplitAudio ? 0 : volume;
+      v.muted = useLegacySplitAudio ? true : muted;
     }
-    if (a && selectedStream?.audioUrl) {
+    if (a && useLegacySplitAudio) {
       a.playbackRate = speed;
       a.volume = volume;
       a.muted = muted;
     }
-  }, [speed, volume, muted, selectedStream]);
+  }, [speed, volume, muted, useLegacySplitAudio]);
 
   // Persist watch history every 5 seconds while playing
   const persistProgress = useCallback(() => {
@@ -221,7 +378,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     try {
       setIsEnded(false);
       await v.play();
-      if (a && selectedStream?.audioUrl) {
+      if (a && useLegacySplitAudio) {
         a.currentTime = v.currentTime;
         await a.play();
       }
@@ -229,7 +386,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     } catch {
       // ignore autoplay block
     }
-  }, [selectedStream]);
+  }, [useLegacySplitAudio]);
 
   const syncPause = useCallback(() => {
     videoRef.current?.pause();
@@ -243,7 +400,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       if (videoRef.current) {
         videoRef.current.currentTime = 0;
       }
-      if (audioRef.current && selectedStream?.audioUrl) {
+      if (audioRef.current && useLegacySplitAudio) {
         audioRef.current.currentTime = 0;
       }
       syncPlay();
@@ -256,7 +413,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       syncPlay();
       flashHud("Playing");
     }
-  }, [isEnded, isPlaying, selectedStream, syncPlay, syncPause, flashHud]);
+  }, [isEnded, isPlaying, useLegacySplitAudio, syncPlay, syncPause, flashHud]);
 
   const seekTo = useCallback(
     (seconds: number) => {
@@ -266,7 +423,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       const maxDur = v.duration || duration || 0;
       const clamped = Math.min(maxDur, Math.max(0, seconds));
       v.currentTime = clamped;
-      if (a && selectedStream?.audioUrl) {
+      if (a && useLegacySplitAudio) {
         a.currentTime = clamped;
       }
       setCurrentTime(clamped);
@@ -274,10 +431,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         setIsEnded(false);
       }
     },
-    [duration, selectedStream, isEnded]
+    [duration, useLegacySplitAudio, isEnded]
   );
 
   const handleQualitySwitch = (option: StreamOption) => {
+    const inDash = Boolean(dashManifest && dashManifest.videoStreamIds.has(option.id));
+    if (useDashMode && inDash && shakaPlayerRef.current) {
+      selectShakaVariantForStream(shakaPlayerRef.current, option);
+      setSelectedStream(option);
+      setPopover("none");
+      flashHud(`Quality · ${option.label}`);
+      return;
+    }
+
     const resumeAt = videoRef.current?.currentTime ?? currentTime;
     pendingSeekRef.current = resumeAt;
     setSelectedStream(option);
@@ -558,7 +724,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   }}
                 >
                   <Loader2 size={24} className="spin" />
-                  <span style={{ fontSize: 12.5 }}>Resolving direct stream via yt-dlp...</span>
+                  <span style={{ fontSize: 12.5 }}>Resolving stream...</span>
                 </div>
               )}
 
@@ -588,36 +754,46 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 <>
                   <video
                     ref={videoRef}
-                    src={selectedStream.videoUrl}
+                    src={useDashMode ? undefined : selectedStream.videoUrl}
                     playsInline
                     onLoadedMetadata={(e) => {
                       const el = e.currentTarget;
                       if (Number.isFinite(el.duration) && el.duration > 0) {
                         setDuration(el.duration);
                       }
-                      if (pendingSeekRef.current > 0) {
-                        el.currentTime = pendingSeekRef.current;
-                        if (audioRef.current && selectedStream.audioUrl) {
-                          audioRef.current.currentTime = pendingSeekRef.current;
+                      if (!useDashMode) {
+                        if (pendingSeekRef.current > 0) {
+                          el.currentTime = pendingSeekRef.current;
+                          if (audioRef.current && useLegacySplitAudio) {
+                            audioRef.current.currentTime = pendingSeekRef.current;
+                          }
+                          pendingSeekRef.current = 0;
                         }
-                        pendingSeekRef.current = 0;
+                        el.playbackRate = speed;
+                        el.volume = useLegacySplitAudio ? 0 : volume;
+                        el.muted = useLegacySplitAudio ? true : muted;
+                        syncPlay();
                       }
-                      el.playbackRate = speed;
-                      el.volume = selectedStream.audioUrl ? 0 : volume;
-                      el.muted = selectedStream.audioUrl ? true : muted;
-                      syncPlay();
                     }}
                     onTimeUpdate={(e) => {
                       const v = e.currentTarget;
                       setCurrentTime(v.currentTime);
                       if (v.buffered.length > 0) {
-                        setBufferedTime(v.buffered.end(v.buffered.length - 1));
+                        // Pick the buffered range covering currentTime (more accurate under MSE)
+                        let bufEnd = v.buffered.end(v.buffered.length - 1);
+                        for (let i = 0; i < v.buffered.length; i++) {
+                          if (v.currentTime >= v.buffered.start(i) - 0.5 && v.currentTime <= v.buffered.end(i) + 0.5) {
+                            bufEnd = v.buffered.end(i);
+                            break;
+                          }
+                        }
+                        setBufferedTime(bufEnd);
                       }
-                      // Keep adaptive split audio track locked in sync
+                      // Only used when falling back to legacy split <video>+<audio>
                       const a = audioRef.current;
-                      if (a && selectedStream.audioUrl && !v.paused) {
+                      if (a && useLegacySplitAudio && !v.paused) {
                         const drift = Math.abs(a.currentTime - v.currentTime);
-                        if (drift > 0.18) {
+                        if (drift > 0.35) {
                           a.currentTime = v.currentTime;
                         }
                         if (a.paused) {
@@ -626,20 +802,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       }
                     }}
                     onWaiting={() => {
-                      if (audioRef.current && selectedStream.audioUrl) {
+                      if (audioRef.current && useLegacySplitAudio) {
                         audioRef.current.pause();
                       }
                     }}
                     onPlaying={() => {
                       setIsPlaying(true);
-                      if (audioRef.current && selectedStream.audioUrl) {
+                      if (audioRef.current && useLegacySplitAudio) {
                         audioRef.current.currentTime = videoRef.current?.currentTime ?? 0;
                         audioRef.current.play().catch(() => {});
                       }
                     }}
                     onPause={() => {
                       setIsPlaying(false);
-                      if (audioRef.current && selectedStream.audioUrl) {
+                      if (audioRef.current && useLegacySplitAudio) {
                         audioRef.current.pause();
                       }
                     }}
@@ -655,7 +831,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     }}
                   />
 
-                  {selectedStream.audioUrl && (
+                  {useLegacySplitAudio && selectedStream.audioUrl && (
                     <audio ref={audioRef} src={selectedStream.audioUrl} preload="auto" />
                   )}
                 </>
@@ -707,23 +883,28 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "quality" && resolved && (
-              <div className="player-popover" style={{ width: 210 }}>
+              <div className="player-popover" style={{ width: 220 }}>
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Stream Quality
                 </div>
                 <div className="row-list">
-                  {resolved.streams.map((opt) => (
-                    <button
-                      key={opt.id}
-                      className={`chapter-row ${selectedStream?.id === opt.id ? "active" : ""}`}
-                      onClick={() => handleQualitySwitch(opt)}
-                    >
-                      <span>{opt.label}</span>
-                      <span className="mono" style={{ fontSize: 11, color: "#a1a1aa" }}>
-                        {opt.isMuxed ? "Muxed" : "Split"}
-                      </span>
-                    </button>
-                  ))}
+                  {resolved.streams.map((opt) => {
+                    const isDash = Boolean(
+                      dashManifest && dashManifest.videoStreamIds.has(opt.id)
+                    );
+                    return (
+                      <button
+                        key={opt.id}
+                        className={`chapter-row ${selectedStream?.id === opt.id ? "active" : ""}`}
+                        onClick={() => handleQualitySwitch(opt)}
+                      >
+                        <span>{opt.label}</span>
+                        <span className="mono" style={{ fontSize: 11, color: "#a1a1aa" }}>
+                          {isDash ? "DASH" : opt.isMuxed ? "Muxed" : "Split"}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
