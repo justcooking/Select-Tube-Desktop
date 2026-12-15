@@ -1,0 +1,666 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Clock,
+  History,
+  ListPlus,
+  ListVideo,
+  Lock,
+  Radio,
+  RefreshCw,
+  Settings,
+  Trash2,
+  Tv,
+} from "lucide-react";
+import type {
+  AppSettings,
+  Channel,
+  LocalPlaylist,
+  NavTab,
+  VideoFeedItem,
+  WatchHistoryItem,
+  YouTubePlaylist,
+  YtDlpStatus,
+} from "./types";
+import { bridge, isTauri } from "./lib/bridge";
+import { formatPlayerTime, formatRelativeDate } from "./lib/format";
+import { Titlebar } from "./components/Titlebar";
+import { OnboardingView } from "./components/OnboardingView";
+import { ChannelsView } from "./components/ChannelsView";
+import { PlaylistsView } from "./components/PlaylistsView";
+import { SettingsView } from "./components/SettingsView";
+import { PlayerView } from "./components/player/PlayerView";
+
+export const App: React.FC = () => {
+  const [booting, setBooting] = useState(true);
+  const [settings, setSettings] = useState<AppSettings>({
+    onboardingCompleted: false,
+    theme: "dark",
+    hideShorts: true,
+    defaultQuality: "1080",
+    activationDelayMs: 2 * 60 * 60 * 1000,
+    hasPassword: false,
+    defaultPlaybackSpeed: 1.0,
+  });
+  const [ytDlpStatus, setYtDlpStatus] = useState<YtDlpStatus | null>(null);
+  const [tab, setTab] = useState<NavTab>("feed");
+
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [feed, setFeed] = useState<VideoFeedItem[]>([]);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [selectedChannelId, setSelectedChannelId] = useState<string>("all");
+
+  const [youtubePlaylists, setYoutubePlaylists] = useState<YouTubePlaylist[]>([]);
+  const [localPlaylists, setLocalPlaylists] = useState<LocalPlaylist[]>([]);
+  const [history, setHistory] = useState<WatchHistoryItem[]>([]);
+
+  // Active playback state
+  const [activeVideo, setActiveVideo] = useState<VideoFeedItem | null>(null);
+  const [initialPositionSec, setInitialPositionSec] = useState(0);
+  const [playerMinimized, setPlayerMinimized] = useState(false);
+  const [queue, setQueue] = useState<VideoFeedItem[]>([]);
+
+  // BCrypt unlock modal state
+  const [unlockAction, setUnlockAction] = useState<(() => Promise<void>) | null>(null);
+  const [unlockPassword, setUnlockPassword] = useState("");
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+
+  // Lock down native browser behaviors inside Tauri window
+  useEffect(() => {
+    if (!isTauri()) return;
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && (e.key === "r" || e.key === "f"))) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  // Apply theme attribute to root html element
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", settings.theme);
+  }, [settings.theme]);
+
+  const refreshChannels = useCallback(async () => {
+    const list = await bridge.listChannels();
+    setChannels(list);
+  }, []);
+
+  const refreshPlaylists = useCallback(async () => {
+    const [yt, local] = await Promise.all([
+      bridge.listYouTubePlaylists(),
+      bridge.listLocalPlaylists(),
+    ]);
+    setYoutubePlaylists(yt);
+    setLocalPlaylists(local);
+  }, []);
+
+  const refreshHistory = useCallback(async () => {
+    const items = await bridge.listWatchHistory(100);
+    setHistory(items);
+  }, []);
+
+  const refreshFeed = useCallback(async () => {
+    setFeedLoading(true);
+    try {
+      const items = await bridge.fetchAllFeeds();
+      setFeed(items);
+    } finally {
+      setFeedLoading(false);
+    }
+  }, []);
+
+  const refreshYtDlp = useCallback(async () => {
+    const status = await bridge.checkYtDlp();
+    setYtDlpStatus(status);
+  }, []);
+
+  // Initial load
+  useEffect(() => {
+    (async () => {
+      try {
+        const [s, chs, ytPl, locPl, hist, ytdlp] = await Promise.all([
+          bridge.getSettings(),
+          bridge.listChannels(),
+          bridge.listYouTubePlaylists(),
+          bridge.listLocalPlaylists(),
+          bridge.listWatchHistory(100),
+          bridge.checkYtDlp(),
+        ]);
+        setSettings(s);
+        setChannels(chs);
+        setYoutubePlaylists(ytPl);
+        setLocalPlaylists(locPl);
+        setHistory(hist);
+        setYtDlpStatus(ytdlp);
+        if (s.onboardingCompleted && chs.length > 0) {
+          const items = await bridge.fetchAllFeeds();
+          setFeed(items);
+        }
+      } finally {
+        setBooting(false);
+      }
+    })();
+  }, []);
+
+  const historyMap = useMemo(() => {
+    const map = new Map<string, WatchHistoryItem>();
+    for (const h of history) {
+      map.set(h.videoId, h);
+    }
+    return map;
+  }, [history]);
+
+  const activeChannels = useMemo(
+    () => channels.filter((c) => c.activatesAt <= Date.now()),
+    [channels]
+  );
+
+  const pendingCount = channels.length - activeChannels.length;
+
+  const filteredFeed = useMemo(() => {
+    if (selectedChannelId === "all") return feed;
+    return feed.filter((v) => v.channelId === selectedChannelId);
+  }, [feed, selectedChannelId]);
+
+  const handlePlayVideo = useCallback(
+    (video: VideoFeedItem, nextQueue?: VideoFeedItem[]) => {
+      const hist = historyMap.get(video.videoId);
+      const resumeSec =
+        hist && hist.durationMs > 0 && hist.positionMs / hist.durationMs < 0.94
+          ? Math.floor(hist.positionMs / 1000)
+          : 0;
+      setInitialPositionSec(resumeSec);
+      setActiveVideo(video);
+      setPlayerMinimized(false);
+      if (nextQueue) {
+        setQueue(nextQueue);
+      }
+    },
+    [historyMap]
+  );
+
+  const handleOpenDirectVideo = (videoId: string) => {
+    handlePlayVideo({
+      videoId,
+      title: `YouTube Video (${videoId})`,
+      channelName: "Direct Link",
+      channelId: "",
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      publishedAt: "",
+      isShort: false,
+    });
+  };
+
+  const handleAddToQueue = (video: VideoFeedItem) => {
+    setQueue((prev) => {
+      if (prev.some((v) => v.videoId === video.videoId)) return prev;
+      return [...prev, video];
+    });
+  };
+
+  const handlePlayNext = useCallback(() => {
+    setQueue((prev) => {
+      if (prev.length === 0) return prev;
+      const [next, ...rest] = prev;
+      setInitialPositionSec(0);
+      setActiveVideo(next);
+      return rest;
+    });
+  }, []);
+
+  const handleUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await bridge.verifyLockPassword(unlockPassword);
+    if (!ok) {
+      setUnlockError("Incorrect password.");
+      return;
+    }
+    const fn = unlockAction;
+    setUnlockAction(null);
+    setUnlockPassword("");
+    setUnlockError(null);
+    if (fn) await fn();
+  };
+
+  if (booting) {
+    return <div className="app-shell" />;
+  }
+
+  return (
+    <div className="app-shell">
+      <Titlebar
+        theme={settings.theme}
+        onToggleTheme={async () => {
+          const next = await bridge.updateSetting(
+            "theme",
+            settings.theme === "dark" ? "light" : "dark"
+          );
+          setSettings(next);
+        }}
+        onOpenDirectVideo={handleOpenDirectVideo}
+      />
+
+      {!settings.onboardingCompleted ? (
+        <OnboardingView
+          channels={channels}
+          onChannelsChanged={refreshChannels}
+          onComplete={async () => {
+            const next = await bridge.updateSetting("onboarding_completed", "true");
+            setSettings(next);
+            await refreshFeed();
+          }}
+        />
+      ) : (
+        <div className="workspace">
+          <aside className="sidebar">
+            <nav className="nav-group">
+              <button
+                className={`nav-btn ${tab === "feed" ? "active" : ""}`}
+                onClick={() => setTab("feed")}
+              >
+                <span className="nav-btn-left">
+                  <Radio size={15} /> Feed
+                </span>
+                <span className="nav-count mono">{feed.length}</span>
+              </button>
+
+              <button
+                className={`nav-btn ${tab === "channels" ? "active" : ""}`}
+                onClick={() => setTab("channels")}
+              >
+                <span className="nav-btn-left">
+                  <Tv size={15} /> Channels
+                </span>
+                <span className="nav-count mono">
+                  {activeChannels.length}
+                  {pendingCount > 0 ? `+${pendingCount}` : ""}
+                </span>
+              </button>
+
+              <button
+                className={`nav-btn ${tab === "playlists" ? "active" : ""}`}
+                onClick={() => setTab("playlists")}
+              >
+                <span className="nav-btn-left">
+                  <ListVideo size={15} /> Playlists
+                </span>
+                <span className="nav-count mono">
+                  {youtubePlaylists.length + localPlaylists.length}
+                </span>
+              </button>
+
+              <button
+                className={`nav-btn ${tab === "history" ? "active" : ""}`}
+                onClick={() => setTab("history")}
+              >
+                <span className="nav-btn-left">
+                  <History size={15} /> History
+                </span>
+                <span className="nav-count mono">{history.length}</span>
+              </button>
+
+              <button
+                className={`nav-btn ${tab === "settings" ? "active" : ""}`}
+                onClick={() => setTab("settings")}
+              >
+                <span className="nav-btn-left">
+                  <Settings size={15} /> Settings
+                </span>
+              </button>
+            </nav>
+
+            <div className="sidebar-footer">
+              <div className="status-dot-row">
+                <span className={`status-dot ${ytDlpStatus?.available ? "ok" : ""}`} />
+                <span className="mono">
+                  {ytDlpStatus?.available ? `yt-dlp ${ytDlpStatus.version}` : "yt-dlp missing"}
+                </span>
+              </div>
+              {pendingCount > 0 && (
+                <div className="status-dot-row">
+                  <Clock size={11} />
+                  <span>{pendingCount} channel(s) cooling off</span>
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <main className="main-pane">
+            {tab === "feed" && (
+              <div>
+                <div className="page-header">
+                  <div>
+                    <h1 className="page-title">Subscription Feed</h1>
+                    <p className="page-subtitle">
+                      Chronological uploads from your active channels only.
+                    </p>
+                  </div>
+                  <button
+                    className="btn"
+                    onClick={refreshFeed}
+                    disabled={feedLoading}
+                  >
+                    <RefreshCw size={14} />
+                    {feedLoading ? "Refreshing..." : "Refresh Feed"}
+                  </button>
+                </div>
+
+                {activeChannels.length > 0 && (
+                  <div className="pill-strip">
+                    <button
+                      className={`pill ${selectedChannelId === "all" ? "active" : ""}`}
+                      onClick={() => setSelectedChannelId("all")}
+                    >
+                      All Channels
+                    </button>
+                    {activeChannels.map((ch) => (
+                      <button
+                        key={ch.channelId}
+                        className={`pill ${selectedChannelId === ch.channelId ? "active" : ""}`}
+                        onClick={() => setSelectedChannelId(ch.channelId)}
+                      >
+                        {ch.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {filteredFeed.length === 0 ? (
+                  <div className="empty-state">
+                    <Tv size={26} />
+                    <div style={{ fontSize: 14, fontWeight: 500, color: "var(--text-primary)" }}>
+                      {activeChannels.length === 0
+                        ? "No active channels yet"
+                        : feedLoading
+                        ? "Loading RSS feeds..."
+                        : "Feed is empty"}
+                    </div>
+                    <div style={{ fontSize: 12.5, maxWidth: 380 }}>
+                      {activeChannels.length === 0
+                        ? "Add channels in the Channels tab, or paste any YouTube video URL in the top bar."
+                        : "Click Refresh Feed to fetch the latest uploads directly from YouTube RSS."}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                      {activeChannels.length === 0 ? (
+                        <button className="btn btn-primary" onClick={() => setTab("channels")}>
+                          Manage Channels
+                        </button>
+                      ) : (
+                        <button className="btn btn-primary" onClick={refreshFeed}>
+                          <RefreshCw size={14} /> Refresh Feed
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="video-grid">
+                    {filteredFeed.map((item) => {
+                      const hist = historyMap.get(item.videoId);
+                      const pct =
+                        hist && hist.durationMs > 0
+                          ? Math.min(100, (hist.positionMs / hist.durationMs) * 100)
+                          : 0;
+                      return (
+                        <div
+                          key={item.videoId}
+                          className="video-card"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => handlePlayVideo(item)}
+                        >
+                          <div className="thumb-wrap">
+                            <img src={item.thumbnailUrl} alt={item.title} loading="lazy" />
+                            {item.durationSeconds ? (
+                              <span className="thumb-badge mono">
+                                {formatPlayerTime(item.durationSeconds)}
+                              </span>
+                            ) : null}
+                            {pct > 2 && (
+                              <div className="thumb-progress">
+                                <div className="thumb-progress-fill" style={{ width: `${pct}%` }} />
+                              </div>
+                            )}
+                          </div>
+                          <div className="video-card-body">
+                            <div className="video-card-title">{item.title}</div>
+                            <div className="video-card-meta">
+                              <span
+                                style={{
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                }}
+                              >
+                                {item.channelName}
+                                {item.publishedAt
+                                  ? ` · ${formatRelativeDate(item.publishedAt)}`
+                                  : ""}
+                              </span>
+                              <div
+                                className="video-card-actions"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  className="btn btn-ghost btn-sm"
+                                  title="Add to Queue"
+                                  onClick={() => handleAddToQueue(item)}
+                                >
+                                  <ListPlus size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === "channels" && (
+              <ChannelsView
+                channels={channels}
+                hasPassword={settings.hasPassword}
+                onRequireUnlock={(action) => {
+                  setUnlockError(null);
+                  setUnlockPassword("");
+                  setUnlockAction(() => action);
+                }}
+                onChannelsChanged={async () => {
+                  await refreshChannels();
+                  await refreshFeed();
+                }}
+              />
+            )}
+
+            {tab === "playlists" && (
+              <PlaylistsView
+                youtubePlaylists={youtubePlaylists}
+                localPlaylists={localPlaylists}
+                onRefreshPlaylists={refreshPlaylists}
+                onPlayVideo={handlePlayVideo}
+              />
+            )}
+
+            {tab === "history" && (
+              <div>
+                <div className="page-header">
+                  <div>
+                    <h1 className="page-title">Watch History</h1>
+                    <p className="page-subtitle">
+                      Stored locally in SQLite so you can resume right where you left off.
+                    </p>
+                  </div>
+                  {history.length > 0 && (
+                    <button
+                      className="btn btn-sm"
+                      onClick={async () => {
+                        await bridge.clearWatchHistory();
+                        await refreshHistory();
+                      }}
+                    >
+                      <Trash2 size={13} /> Clear History
+                    </button>
+                  )}
+                </div>
+
+                {history.length === 0 ? (
+                  <div className="empty-state">
+                    <History size={24} />
+                    <div>No watch history yet.</div>
+                  </div>
+                ) : (
+                  <div className="row-list">
+                    {history.map((h) => {
+                      const pct =
+                        h.durationMs > 0 ? Math.min(100, (h.positionMs / h.durationMs) * 100) : 0;
+                      return (
+                        <div key={h.videoId} className="list-row">
+                          <button
+                            style={{
+                              flex: 1,
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 12,
+                              textAlign: "left",
+                              minWidth: 0,
+                            }}
+                            onClick={() =>
+                              handlePlayVideo({
+                                videoId: h.videoId,
+                                title: h.title,
+                                channelName: h.channelName,
+                                channelId: h.channelId,
+                                thumbnailUrl: h.thumbnailUrl,
+                                publishedAt: "",
+                                isShort: false,
+                              })
+                            }
+                          >
+                            <div
+                              style={{
+                                position: "relative",
+                                width: 104,
+                                height: 58,
+                                borderRadius: 6,
+                                overflow: "hidden",
+                                flexShrink: 0,
+                              }}
+                            >
+                              <img
+                                src={h.thumbnailUrl}
+                                alt={h.title}
+                                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                              />
+                              <div className="thumb-progress">
+                                <div className="thumb-progress-fill" style={{ width: `${pct}%` }} />
+                              </div>
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 13.5, fontWeight: 500 }}>{h.title}</div>
+                              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                                {h.channelName} ·{" "}
+                                <span className="mono">
+                                  {formatPlayerTime(h.positionMs / 1000)} /{" "}
+                                  {formatPlayerTime(h.durationMs / 1000)}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === "settings" && (
+              <SettingsView
+                settings={settings}
+                ytDlpStatus={ytDlpStatus}
+                onSettingsUpdated={setSettings}
+                onRecheckYtDlp={refreshYtDlp}
+                onDataRestored={async () => {
+                  await Promise.all([refreshChannels(), refreshPlaylists(), refreshFeed()]);
+                }}
+              />
+            )}
+          </main>
+
+          {activeVideo && (
+            <PlayerView
+              video={activeVideo}
+              queue={queue}
+              minimized={playerMinimized}
+              defaultQuality={settings.defaultQuality}
+              defaultSpeed={settings.defaultPlaybackSpeed}
+              initialPositionSec={initialPositionSec}
+              localPlaylists={localPlaylists}
+              onMinimize={() => setPlayerMinimized(true)}
+              onExpand={() => setPlayerMinimized(false)}
+              onClose={() => {
+                setActiveVideo(null);
+                setPlayerMinimized(false);
+              }}
+              onPlayFromQueue={(v) => {
+                setQueue((prev) => prev.filter((item) => item.videoId !== v.videoId));
+                handlePlayVideo(v);
+              }}
+              onRemoveFromQueue={(id) =>
+                setQueue((prev) => prev.filter((item) => item.videoId !== id))
+              }
+              onPlayNext={handlePlayNext}
+              onLocalPlaylistUpdated={refreshPlaylists}
+              onHistoryUpdated={refreshHistory}
+            />
+          )}
+        </div>
+      )}
+
+      {unlockAction && (
+        <div className="modal-overlay" onClick={() => setUnlockAction(null)}>
+          <form
+            className="modal-card"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleUnlockSubmit}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+              <Lock size={15} /> Enter SelectTube Lock Password
+            </div>
+            <input
+              type="password"
+              autoFocus
+              className="input"
+              value={unlockPassword}
+              onChange={(e) => setUnlockPassword(e.target.value)}
+              placeholder="Password..."
+            />
+            {unlockError && <div className="error-banner">{unlockError}</div>}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setUnlockAction(null)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary btn-sm">
+                Unlock
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;
