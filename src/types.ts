@@ -137,9 +137,10 @@ export interface YtDlpStatus {
   available: boolean;
   version?: string | null;
   binaryPath: string;
-  botguardAvailable?: boolean;
-  botguardPath?: string | null;
-  botguardInstallDir?: string | null;
+  sidecarAvailable?: boolean;
+  sidecarPort?: number | null;
+  sidecarJarPath?: string | null;
+  javaAvailable?: boolean;
 }
 
 export interface BackupBundle {

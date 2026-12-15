@@ -11,8 +11,13 @@ dist-ssr
 # Rust / Tauri
 src-tauri/target
 src-tauri/gen
+src-tauri/bin/extractor-sidecar-all.jar
 src-tauri/rustypipe_cache.json
 src-tauri/rustypipe_reports/
+
+# Java / Gradle Sidecar
+extractor-sidecar/build/
+extractor-sidecar/.gradle/
 
 # OS / Editor
 .DS_Store

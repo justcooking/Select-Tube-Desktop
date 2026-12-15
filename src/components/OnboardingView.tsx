@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowRight, Check, Loader2, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import type { Channel, ResolvedChannel } from "../types";
 import { bridge } from "../lib/bridge";
@@ -8,6 +8,29 @@ interface OnboardingViewProps {
   onChannelsChanged: () => Promise<void>;
   onComplete: () => Promise<void>;
 }
+
+const OnboardingAvatar: React.FC<{ src?: string | null; name: string }> = ({ src, name }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  return (
+    <div className="channel-avatar">
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        name.slice(0, 1).toUpperCase()
+      )}
+    </div>
+  );
+};
 
 export const OnboardingView: React.FC<OnboardingViewProps> = ({
   channels,
@@ -99,7 +122,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             placeholder="Paste channel URL, @handle (e.g. @3blue1brown), or search..."
           />
           <button type="submit" className="btn btn-primary" disabled={searching}>
-            {searching ? <Loader2 size={14} /> : <Search size={14} />}
+            {searching ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
             Find
           </button>
         </form>
@@ -113,13 +136,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               return (
                 <div key={ch.channelId} className="list-row">
                   <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                    <div className="channel-avatar">
-                      {ch.thumbnailUrl ? (
-                        <img src={ch.thumbnailUrl} alt={ch.name} />
-                      ) : (
-                        ch.name.slice(0, 1).toUpperCase()
-                      )}
-                    </div>
+                    <OnboardingAvatar src={ch.thumbnailUrl} name={ch.name} />
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 13, fontWeight: 500 }}>{ch.name}</div>
                       <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -158,7 +175,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             <div className="row-list" style={{ maxHeight: 170, overflowY: "auto" }}>
               {channels.map((ch) => (
                 <div key={ch.channelId} className="list-row">
-                  <span style={{ fontSize: 13, fontWeight: 500 }}>{ch.name}</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                    <OnboardingAvatar src={ch.thumbnailUrl} name={ch.name} />
+                    <span style={{ fontSize: 13, fontWeight: 500 }}>{ch.name}</span>
+                  </div>
                   <button
                     className="btn btn-ghost btn-sm"
                     onClick={() => handleRemove(ch.channelId)}

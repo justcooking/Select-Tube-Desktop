@@ -2,6 +2,7 @@
 
 mod db;
 mod security;
+mod sidecar;
 mod youtube;
 
 use db::{
@@ -9,12 +10,11 @@ use db::{
     YouTubePlaylist,
 };
 use rusqlite::Connection;
-use rustypipe::client::RustyPipe;
+use sidecar::SidecarManager;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{LogicalSize, Manager, Size, State, WebviewWindow};
+use tauri::{LogicalSize, Manager, RunEvent, Size, State, WebviewWindow};
 use youtube::{ResolvedChannel, ResolvedPlaylist, ResolvedVideoStream, VideoFeedItem, YtDlpStatus};
 
 struct CachedStream {
@@ -27,11 +27,20 @@ type InflightStreamRx =
 
 struct AppState {
     db: Mutex<Connection>,
-    rp: RustyPipe,
-    botguard_path: Option<PathBuf>,
-    botguard_install_dir: PathBuf,
+    sidecar: Arc<SidecarManager>,
     stream_cache: tokio::sync::Mutex<HashMap<String, CachedStream>>,
     inflight_streams: tokio::sync::Mutex<HashMap<String, InflightStreamRx>>,
+}
+
+fn proxy_channel_avatar(sidecar: &SidecarManager, mut ch: Channel) -> Channel {
+    if let Some(clean) = ch
+        .thumbnail_url
+        .as_deref()
+        .and_then(youtube::normalize_avatar_url)
+    {
+        ch.thumbnail_url = Some(sidecar.proxy_image_url(&clean));
+    }
+    ch
 }
 
 #[tauri::command]
@@ -84,9 +93,17 @@ fn verify_lock_password(state: State<'_, AppState>, password: String) -> Result<
 }
 
 #[tauri::command]
-fn list_channels(state: State<'_, AppState>) -> Result<Vec<Channel>, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
-    db::list_channels(&conn)
+async fn list_channels(state: State<'_, AppState>) -> Result<Vec<Channel>, String> {
+    // Wait briefly for sidecar on boot so returned avatar URLs are routed through /proxy/image
+    let _ = state.sidecar.wait_port().await;
+    let channels = {
+        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        db::list_channels(&conn)?
+    };
+    Ok(channels
+        .into_iter()
+        .map(|c| proxy_channel_avatar(&state.sidecar, c))
+        .collect())
 }
 
 #[tauri::command]
@@ -102,14 +119,15 @@ fn add_channel(
     let normalized_thumb = thumbnail_url
         .as_deref()
         .and_then(youtube::normalize_avatar_url);
-    db::add_channel(
+    let saved = db::add_channel(
         &conn,
         &channel_id,
         &name,
         handle,
         normalized_thumb,
         immediate.unwrap_or(false),
-    )
+    )?;
+    Ok(proxy_channel_avatar(&state.sidecar, saved))
 }
 
 #[tauri::command]
@@ -223,26 +241,22 @@ fn import_backup(state: State<'_, AppState>, bundle: BackupBundle) -> Result<(),
 
 #[tauri::command]
 async fn check_yt_dlp(state: State<'_, AppState>) -> Result<YtDlpStatus, String> {
-    Ok(youtube::check_yt_dlp(
-        state.botguard_path.as_deref(),
-        &state.botguard_install_dir,
-    )
-    .await)
+    Ok(youtube::check_engine_status(&state.sidecar).await)
 }
 
 #[tauri::command]
 async fn resolve_channel(state: State<'_, AppState>, input: String) -> Result<ResolvedChannel, String> {
-    youtube::resolve_channel_input(&state.rp, &input).await
+    youtube::resolve_channel_input(&state.sidecar, &input).await
 }
 
 #[tauri::command]
 async fn search_channels(state: State<'_, AppState>, query: String) -> Result<Vec<ResolvedChannel>, String> {
-    youtube::search_channels(&state.rp, &query).await
+    youtube::search_channels(&state.sidecar, &query).await
 }
 
 #[tauri::command]
 async fn resolve_playlist(state: State<'_, AppState>, input: String) -> Result<ResolvedPlaylist, String> {
-    youtube::resolve_playlist(&state.rp, &input).await
+    youtube::resolve_playlist(&state.sidecar, &input).await
 }
 
 async fn get_or_resolve_stream(
@@ -260,7 +274,7 @@ async fn get_or_resolve_stream(
         }
     }
 
-    // Deduplicate in-flight resolutions so hover-prefetch + click share a single extraction
+    // Deduplicate in-flight resolutions so hover-prefetch + click share one extraction
     let leader_or_waiter = {
         let mut inflight = state.inflight_streams.lock().await;
         if let Some(rx) = inflight.get(&vid) {
@@ -279,19 +293,13 @@ async fn get_or_resolve_stream(
                 return res;
             }
             if rx.changed().await.is_err() {
-                let (stream, _) = youtube::resolve_video_stream(
-                    &state.rp,
-                    &vid,
-                    state.botguard_path.is_some(),
-                )
-                .await?;
+                let (stream, _) = youtube::resolve_video_stream(&state.sidecar, &vid).await?;
                 return Ok(stream);
             }
         },
     };
 
-    let resolved =
-        youtube::resolve_video_stream(&state.rp, &vid, state.botguard_path.is_some()).await;
+    let resolved = youtube::resolve_video_stream(&state.sidecar, &vid).await;
 
     let out = match resolved {
         Ok((stream, ttl)) => {
@@ -368,8 +376,9 @@ async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem
 
     let mut avatar_handles = Vec::new();
     for cid in broken_avatar_ids {
+        let sidecar = Arc::clone(&state.sidecar);
         avatar_handles.push(tokio::spawn(async move {
-            let url = youtube::fetch_channel_avatar(&cid).await;
+            let url = youtube::fetch_channel_avatar(&sidecar, &cid).await;
             (cid, url)
         }));
     }
@@ -426,7 +435,7 @@ fn set_pip_mode(window: WebviewWindow, enabled: bool) -> Result<(), String> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -435,23 +444,11 @@ fn main() {
             let db_path = data_dir.join("selecttube.db");
             let conn = db::init_db(&db_path).expect("Failed to initialize SQLite database");
 
-            let rp_dir = data_dir.join("rustypipe");
-            let _ = std::fs::create_dir_all(&rp_dir);
-            let botguard_install_dir = data_dir.join("bin");
-            let _ = std::fs::create_dir_all(&botguard_install_dir);
-            let botguard_path = youtube::find_botguard_binary(&data_dir);
-
-            let mut rp_builder = RustyPipe::builder().storage_dir(&rp_dir);
-            if let Some(ref bg) = botguard_path {
-                rp_builder = rp_builder.botguard_bin(bg.clone().into_os_string());
-            }
-            let rp = rp_builder.build().unwrap_or_else(|_| RustyPipe::new());
+            let sidecar = Arc::new(SidecarManager::spawn(&data_dir));
 
             app.manage(AppState {
                 db: Mutex::new(conn),
-                rp,
-                botguard_path,
-                botguard_install_dir,
+                sidecar,
                 stream_cache: tokio::sync::Mutex::new(HashMap::new()),
                 inflight_streams: tokio::sync::Mutex::new(HashMap::new()),
             });
@@ -488,6 +485,14 @@ fn main() {
             fetch_all_feeds,
             set_pip_mode
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SelectTube Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building SelectTube Desktop");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                state.sidecar.shutdown();
+            }
+        }
+    });
 }

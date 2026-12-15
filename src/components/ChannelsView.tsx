@@ -11,6 +11,29 @@ interface ChannelsViewProps {
   onChannelsChanged: () => Promise<void>;
 }
 
+const ChannelAvatar: React.FC<{ src?: string | null; name: string }> = ({ src, name }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  return (
+    <div className="channel-avatar">
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        name.slice(0, 1).toUpperCase()
+      )}
+    </div>
+  );
+};
+
 export const ChannelsView: React.FC<ChannelsViewProps> = ({
   channels,
   hasPassword,
@@ -117,7 +140,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
             placeholder="Channel URL, @handle, UC ID, or search name..."
           />
           <button type="submit" className="btn btn-primary" disabled={searching}>
-            {searching ? <Loader2 size={14} /> : <Search size={14} />}
+            {searching ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
             Lookup
           </button>
         </form>
@@ -135,13 +158,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
               return (
                 <div key={ch.channelId} className="list-row">
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <div className="channel-avatar">
-                      {ch.thumbnailUrl ? (
-                        <img src={ch.thumbnailUrl} alt={ch.name} />
-                      ) : (
-                        ch.name.slice(0, 1).toUpperCase()
-                      )}
-                    </div>
+                    <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
                     <div>
                       <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
                       <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
@@ -170,13 +187,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
             {pendingChannels.map((ch) => (
               <div key={ch.channelId} className="list-row">
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <div className="channel-avatar">
-                    {ch.thumbnailUrl ? (
-                      <img src={ch.thumbnailUrl} alt={ch.name} />
-                    ) : (
-                      ch.name.slice(0, 1).toUpperCase()
-                    )}
-                  </div>
+                  <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
                   <div>
                     <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
                     <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -213,13 +224,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
             {activeChannels.map((ch) => (
               <div key={ch.channelId} className="list-row">
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <div className="channel-avatar">
-                    {ch.thumbnailUrl ? (
-                      <img src={ch.thumbnailUrl} alt={ch.name} />
-                    ) : (
-                      ch.name.slice(0, 1).toUpperCase()
-                    )}
-                  </div>
+                  <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
                   <div>
                     <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
                     <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>

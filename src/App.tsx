@@ -111,7 +111,6 @@ export const App: React.FC = () => {
     try {
       const items = await bridge.fetchAllFeeds();
       setFeed(items);
-      // Reload channels so any auto-repaired avatars appear immediately
       const updatedChannels = await bridge.listChannels();
       setChannels(updatedChannels);
     } finally {
@@ -324,17 +323,19 @@ export const App: React.FC = () => {
 
             <div className="sidebar-footer">
               <div className="status-dot-row">
+                <span className={`status-dot ${ytDlpStatus?.sidecarAvailable ? "ok" : ""}`} />
+                <span className="mono">
+                  {ytDlpStatus?.sidecarAvailable
+                    ? `NewPipe :${ytDlpStatus.sidecarPort}`
+                    : "NewPipe not built"}
+                </span>
+              </div>
+              <div className="status-dot-row">
                 <span className={`status-dot ${ytDlpStatus?.available ? "ok" : ""}`} />
                 <span className="mono">
                   {ytDlpStatus?.available ? `yt-dlp ${ytDlpStatus.version}` : "yt-dlp missing"}
                 </span>
               </div>
-              {ytDlpStatus?.botguardAvailable && (
-                <div className="status-dot-row">
-                  <span className="status-dot ok" />
-                  <span className="mono">BotGuard ready</span>
-                </div>
-              )}
               {pendingCount > 0 && (
                 <div className="status-dot-row">
                   <Clock size={11} />

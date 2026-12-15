@@ -143,7 +143,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 500 }}>Preferred Stream Resolution</div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                1080p uses adaptive synced video + audio playback.
+                1080p uses adaptive Shaka DASH playback via local chunked proxy.
               </div>
             </div>
             <div style={{ display: "flex", gap: 6 }}>
@@ -221,17 +221,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="list-row">
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 500 }}>
-                yt-dlp Fallback:{" "}
+                NewPipeExtractor Sidecar:{" "}
                 <span className="mono">
-                  {ytDlpStatus?.available
-                    ? `Ready (${ytDlpStatus.version})`
-                    : "Not detected"}
+                  {ytDlpStatus?.sidecarAvailable
+                    ? `Active (127.0.0.1:${ytDlpStatus.sidecarPort})`
+                    : "Not running"}
                 </span>
               </div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                {ytDlpStatus?.available
-                  ? `Binary: ${ytDlpStatus.binaryPath}`
-                  : "Install via PowerShell: winget install yt-dlp.yt-dlp"}
+                {ytDlpStatus?.sidecarAvailable
+                  ? `JAR: ${ytDlpStatus.sidecarJarPath}`
+                  : !ytDlpStatus?.javaAvailable
+                  ? "Java 17+ not detected on PATH / JAVA_HOME."
+                  : "Run `npm run build:sidecar` once, then restart SelectTube."}
               </div>
             </div>
             <button
@@ -250,17 +252,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="list-row">
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 500 }}>
-                BotGuard PO-Token Sidecar:{" "}
+                yt-dlp Fallback:{" "}
                 <span className="mono">
-                  {ytDlpStatus?.botguardAvailable ? "Active (~300ms loads)" : "Not installed"}
+                  {ytDlpStatus?.available
+                    ? `Ready (${ytDlpStatus.version})`
+                    : "Not detected"}
                 </span>
               </div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                {ytDlpStatus?.botguardAvailable
-                  ? `Binary: ${ytDlpStatus.botguardPath}`
-                  : `Drop rustypipe-botguard.exe in ${
-                      ytDlpStatus?.botguardInstallDir ?? "%APPDATA%\\com.selecttube.desktop\\bin"
-                    } (or PATH) and restart for fast native streams.`}
+                {ytDlpStatus?.available
+                  ? `Binary: ${ytDlpStatus.binaryPath}`
+                  : "Optional backup: winget install yt-dlp.yt-dlp"}
               </div>
             </div>
           </div>
