@@ -92,12 +92,15 @@ fn add_channel(
     immediate: Option<bool>,
 ) -> Result<Channel, String> {
     let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let normalized_thumb = thumbnail_url
+        .as_deref()
+        .and_then(youtube::normalize_avatar_url);
     db::add_channel(
         &conn,
         &channel_id,
         &name,
         handle,
-        thumbnail_url,
+        normalized_thumb,
         immediate.unwrap_or(false),
     )
 }
@@ -285,16 +288,22 @@ async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem
         let settings = db::load_settings(&conn);
         let now = db::now_ms();
         let all = db::list_channels(&conn)?;
-        let broken = all
-            .iter()
-            .filter(|c| {
-                c.thumbnail_url
-                    .as_deref()
-                    .map(|u| u.is_empty() || u.contains("i.ytimg.com") || u.contains("fcrop64"))
-                    .unwrap_or(true)
-            })
-            .map(|c| c.channel_id.clone())
-            .collect::<Vec<_>>();
+        let mut broken = Vec::new();
+        for c in &all {
+            match c.thumbnail_url.as_deref() {
+                Some(u)
+                    if u.starts_with("https://")
+                        && youtube::normalize_avatar_url(u).is_some() => {}
+                Some(u) => {
+                    if let Some(fixed) = youtube::normalize_avatar_url(u) {
+                        let _ = db::update_channel_thumbnail(&conn, &c.channel_id, &fixed);
+                    } else {
+                        broken.push(c.channel_id.clone());
+                    }
+                }
+                None => broken.push(c.channel_id.clone()),
+            }
+        }
         let channels = all
             .into_iter()
             .filter(|c| c.activates_at <= now)
@@ -370,9 +379,17 @@ fn main() {
                 .expect("Could not resolve app data directory");
             let db_path = data_dir.join("selecttube.db");
             let conn = db::init_db(&db_path).expect("Failed to initialize SQLite database");
+
+            let rp_dir = data_dir.join("rustypipe");
+            let _ = std::fs::create_dir_all(&rp_dir);
+            let rp = RustyPipe::builder()
+                .storage_dir(&rp_dir)
+                .build()
+                .unwrap_or_else(|_| RustyPipe::new());
+
             app.manage(AppState {
                 db: Mutex::new(conn),
-                rp: RustyPipe::new(),
+                rp,
                 stream_cache: tokio::sync::Mutex::new(HashMap::new()),
             });
             Ok(())

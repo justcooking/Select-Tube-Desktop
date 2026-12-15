@@ -1,7 +1,7 @@
-use rustypipe::client::RustyPipe;
+use rustypipe::client::{ClientType, RustyPipe};
 use rustypipe::model::richtext::ToPlaintext;
 use rustypipe::model::{
-    AudioFormat, ChannelItem, UrlTarget, VideoCodec, VideoFormat, VideoPlayer,
+    AudioFormat, ChannelItem, Thumbnail, UrlTarget, VideoCodec, VideoFormat, VideoPlayer,
 };
 use rustypipe::param::search_filter::{ItemType, SearchFilter};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,8 @@ use tokio::process::Command;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,11 +271,36 @@ pub async fn fetch_channel_rss(
     Ok(items)
 }
 
+/// Normalizes a YouTube channel avatar URL to `https://` and rejects empty strings,
+/// video thumbnails (`i.ytimg.com`), and banner crops (`fcrop64`).
+pub fn normalize_avatar_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("i.ytimg.com") || trimmed.contains("fcrop64") {
+        return None;
+    }
+    if trimmed.starts_with("//") {
+        Some(format!("https:{}", trimmed))
+    } else if trimmed.starts_with("https://") {
+        Some(trimmed.to_string())
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        Some(format!("https://{}", rest))
+    } else {
+        None
+    }
+}
+
+fn extract_rustypipe_avatar(avatars: &[Thumbnail]) -> Option<String> {
+    avatars
+        .iter()
+        .rev()
+        .find_map(|t| normalize_avatar_url(&t.url))
+}
+
 /// Fetches the square channel avatar URL from the channel's YouTube page (`og:image`).
 pub async fn fetch_channel_avatar(channel_id: &str) -> Option<String> {
     let url = format!("https://www.youtube.com/channel/{}", channel_id.trim());
     let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .user_agent(BROWSER_USER_AGENT)
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .ok()?;
@@ -284,7 +311,7 @@ pub async fn fetch_channel_avatar(channel_id: &str) -> Option<String> {
     let end = html[start..].find('"')? + start;
     let img = html[start..end].trim();
     if img.contains("yt3.googleusercontent.com") || img.contains("ggpht.com") {
-        Some(img.to_string())
+        normalize_avatar_url(img)
     } else {
         None
     }
@@ -297,7 +324,7 @@ fn extract_avatar_from_thumbnails(v: &Value) -> Option<String> {
         let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
         let url = item.get("url").and_then(|u| u.as_str())?;
         if id == "avatar_uncropped" {
-            return Some(url.to_string());
+            return normalize_avatar_url(url);
         }
         None
     }) {
@@ -307,8 +334,8 @@ fn extract_avatar_from_thumbnails(v: &Value) -> Option<String> {
         let w = item.get("width").and_then(|x| x.as_u64()).unwrap_or(0);
         let h = item.get("height").and_then(|x| x.as_u64()).unwrap_or(0);
         let url = item.get("url").and_then(|u| u.as_str())?;
-        if w > 0 && w == h && !url.contains("fcrop64") {
-            Some(url.to_string())
+        if w > 0 && w == h {
+            normalize_avatar_url(url)
         } else {
             None
         }
@@ -346,11 +373,10 @@ async fn resolve_channel_input_fast(rp: &RustyPipe, input: &str) -> Result<Resol
                 .channel_videos(&id)
                 .await
                 .map_err(|e| e.to_string())?;
-            let thumb = ch
-                .avatar
-                .last()
-                .map(|t| t.url.clone())
-                .or_else(|| ch.avatar.first().map(|t| t.url.clone()));
+            let thumb = match extract_rustypipe_avatar(&ch.avatar) {
+                Some(url) => Some(url),
+                None => fetch_channel_avatar(&ch.id).await,
+            };
             return Ok(ResolvedChannel {
                 channel_id: ch.id,
                 name: ch.name,
@@ -470,18 +496,38 @@ async fn search_channels_fast(rp: &RustyPipe, query: &str) -> Result<Vec<Resolve
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut out = Vec::new();
+    let mut items = Vec::new();
     for ch in res.items.items.into_iter().take(12) {
-        let thumb = ch
-            .avatar
-            .last()
-            .map(|t| t.url.clone())
-            .or_else(|| ch.avatar.first().map(|t| t.url.clone()));
+        let thumb = extract_rustypipe_avatar(&ch.avatar);
+        items.push((ch.id, ch.name, ch.handle, thumb));
+    }
+
+    let mut fallback_handles = Vec::with_capacity(items.len());
+    for (cid, _, _, thumb) in &items {
+        if thumb.is_none() {
+            let cid_clone = cid.clone();
+            fallback_handles.push(Some(tokio::spawn(async move {
+                fetch_channel_avatar(&cid_clone).await
+            })));
+        } else {
+            fallback_handles.push(None);
+        }
+    }
+
+    let mut out = Vec::with_capacity(items.len());
+    for ((cid, name, handle, thumb), handle_opt) in items.into_iter().zip(fallback_handles) {
+        let final_thumb = match thumb {
+            Some(url) => Some(url),
+            None => match handle_opt {
+                Some(h) => h.await.ok().flatten(),
+                None => None,
+            },
+        };
         out.push(ResolvedChannel {
-            channel_id: ch.id,
-            name: ch.name,
-            handle: ch.handle,
-            thumbnail_url: thumb,
+            channel_id: cid,
+            name,
+            handle,
+            thumbnail_url: final_thumb,
         });
     }
     Ok(out)
@@ -715,8 +761,24 @@ async fn resolve_playlist_yt_dlp(input: &str) -> Result<ResolvedPlaylist, String
     })
 }
 
+async fn verify_stream_playable(client: &reqwest::Client, url: &str) -> bool {
+    match client
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            resp.status() == reqwest::StatusCode::OK
+                || resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+        }
+        Err(_) => false,
+    }
+}
+
 /// Resolves direct playable video/audio stream URLs + chapters for a video ID.
-/// Uses native Rust InnerTube (`rustypipe`) first, falling back to `yt-dlp` on error.
+/// Uses native Rust InnerTube (`rustypipe`) first, falling back to `yt-dlp` on error
+/// or if the extracted stream URLs fail a 1-byte playability probe (e.g., 403 / PO token).
 pub async fn resolve_video_stream(
     rp: &RustyPipe,
     video_id: &str,
@@ -735,7 +797,13 @@ async fn resolve_video_stream_fast(
     let vid = video_id.trim();
     let q1 = rp.query();
     let q2 = rp.query();
-    let (player_res, details_res) = tokio::join!(q1.player(vid), q2.video_details(vid));
+    let (player_res, details_res) = tokio::join!(
+        q1.player_from_clients(
+            vid,
+            &[ClientType::Tv, ClientType::Ios, ClientType::Desktop]
+        ),
+        q2.video_details(vid)
+    );
     let player: VideoPlayer = player_res.map_err(|e| e.to_string())?;
     let details_opt = details_res.ok();
 
@@ -805,6 +873,24 @@ async fn resolve_video_stream_fast(
     let streams: Vec<StreamOption> = by_height.into_values().rev().collect();
     if streams.is_empty() {
         return Err("No playable streams from rustypipe".to_string());
+    }
+
+    // Verify top video stream (and paired audio stream if split) actually returns 200/206
+    // so 403 / PO-token-gated streams fall back cleanly to yt-dlp instead of poisoning the cache.
+    let probe_client = reqwest::Client::builder()
+        .user_agent(BROWSER_USER_AGENT)
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let probe_target = &streams[0];
+    if !verify_stream_playable(&probe_client, &probe_target.video_url).await {
+        return Err("rustypipe video stream probe failed (non-200/206)".to_string());
+    }
+    if let Some(ref audio_url) = probe_target.audio_url {
+        if !verify_stream_playable(&probe_client, audio_url).await {
+            return Err("rustypipe audio stream probe failed (non-200/206)".to_string());
+        }
     }
 
     let duration_seconds = player.details.duration as f64;
