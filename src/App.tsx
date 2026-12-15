@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
   History,
   ListPlus,
+  ListStart,
   ListVideo,
   Lock,
   Radio,
@@ -52,11 +53,15 @@ export const App: React.FC = () => {
   const [localPlaylists, setLocalPlaylists] = useState<LocalPlaylist[]>([]);
   const [history, setHistory] = useState<WatchHistoryItem[]>([]);
 
-  // Active playback state
+  // Active playback + session queue/history state
   const [activeVideo, setActiveVideo] = useState<VideoFeedItem | null>(null);
   const [initialPositionSec, setInitialPositionSec] = useState(0);
   const [playerMinimized, setPlayerMinimized] = useState(false);
   const [queue, setQueue] = useState<VideoFeedItem[]>([]);
+  const [sessionHistory, setSessionHistory] = useState<VideoFeedItem[]>([]);
+
+  const activeVideoRef = useRef<VideoFeedItem | null>(null);
+  activeVideoRef.current = activeVideo;
 
   // Lock modal state
   const [unlockAction, setUnlockAction] = useState<(() => Promise<void>) | null>(null);
@@ -164,9 +169,18 @@ export const App: React.FC = () => {
     return feed.filter((v) => v.channelId === selectedChannelId);
   }, [feed, selectedChannelId]);
 
+  const pushToSessionHistory = useCallback((prevVideo: VideoFeedItem | null, nextId: string) => {
+    if (!prevVideo || prevVideo.videoId === nextId) return;
+    setSessionHistory((prev) => [
+      prevVideo,
+      ...prev.filter((v) => v.videoId !== prevVideo.videoId),
+    ].slice(0, 50));
+  }, []);
+
   const handlePlayVideo = useCallback(
     (video: VideoFeedItem, nextQueue?: VideoFeedItem[]) => {
       cancelScheduledPrefetch();
+      pushToSessionHistory(activeVideoRef.current, video.videoId);
       const hist = historyMap.get(video.videoId);
       const resumeSec =
         hist && hist.durationMs > 0 && hist.positionMs / hist.durationMs < 0.94
@@ -179,7 +193,7 @@ export const App: React.FC = () => {
         setQueue(nextQueue);
       }
     },
-    [historyMap]
+    [historyMap, pushToSessionHistory]
   );
 
   const handleOpenDirectVideo = (videoId: string) => {
@@ -194,10 +208,14 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleAddToQueue = (video: VideoFeedItem) => {
+  const handleAddToQueue = (video: VideoFeedItem, playNext = false) => {
+    if (!activeVideoRef.current) {
+      handlePlayVideo(video);
+      return;
+    }
     setQueue((prev) => {
-      if (prev.some((v) => v.videoId === video.videoId)) return prev;
-      return [...prev, video];
+      const filtered = prev.filter((v) => v.videoId !== video.videoId);
+      return playNext ? [video, ...filtered] : [...filtered, video];
     });
   };
 
@@ -205,10 +223,41 @@ export const App: React.FC = () => {
     setQueue((prev) => {
       if (prev.length === 0) return prev;
       const [next, ...rest] = prev;
+      pushToSessionHistory(activeVideoRef.current, next.videoId);
       setInitialPositionSec(0);
       setActiveVideo(next);
       return rest;
     });
+  }, [pushToSessionHistory]);
+
+  const handlePlayPrevious = useCallback(() => {
+    setSessionHistory((prevHist) => {
+      if (prevHist.length === 0) return prevHist;
+      const [prevVideo, ...restHist] = prevHist;
+      const current = activeVideoRef.current;
+      if (current && current.videoId !== prevVideo.videoId) {
+        setQueue((q) => [current, ...q.filter((v) => v.videoId !== current.videoId)]);
+      }
+      setInitialPositionSec(0);
+      setActiveVideo(prevVideo);
+      return restHist;
+    });
+  }, []);
+
+  const handleShuffleQueue = useCallback(() => {
+    setQueue((prev) => {
+      if (prev.length < 2) return prev;
+      const copy = [...prev];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    });
+  }, []);
+
+  const handleClearQueue = useCallback(() => {
+    setQueue([]);
   }, []);
 
   const handleUnlockSubmit = async (e: React.FormEvent) => {
@@ -441,8 +490,15 @@ export const App: React.FC = () => {
                               >
                                 <button
                                   className="btn btn-ghost btn-sm"
+                                  title="Play Next"
+                                  onClick={() => handleAddToQueue(item, true)}
+                                >
+                                  <ListStart size={14} />
+                                </button>
+                                <button
+                                  className="btn btn-ghost btn-sm"
                                   title="Add to Queue"
-                                  onClick={() => handleAddToQueue(item)}
+                                  onClick={() => handleAddToQueue(item, false)}
                                 >
                                   <ListPlus size={14} />
                                 </button>
@@ -592,6 +648,7 @@ export const App: React.FC = () => {
             <PlayerView
               video={activeVideo}
               queue={queue}
+              canPlayPrevious={sessionHistory.length > 0}
               minimized={playerMinimized}
               defaultQuality={settings.defaultQuality}
               defaultSpeed={settings.defaultPlaybackSpeed}
@@ -611,6 +668,9 @@ export const App: React.FC = () => {
                 setQueue((prev) => prev.filter((item) => item.videoId !== id))
               }
               onPlayNext={handlePlayNext}
+              onPlayPrevious={handlePlayPrevious}
+              onShuffleQueue={handleShuffleQueue}
+              onClearQueue={handleClearQueue}
               onLocalPlaylistUpdated={refreshPlaylists}
               onHistoryUpdated={refreshHistory}
             />

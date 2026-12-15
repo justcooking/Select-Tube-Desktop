@@ -7,10 +7,13 @@ import type {
 } from "shaka-player/dist/shaka-player.compiled.js";
 import {
   ArrowLeft,
+  AudioLines,
   BookmarkPlus,
   ChevronDown,
   Clock,
+  FolderPlus,
   Gauge,
+  Headphones,
   Languages,
   ListMusic,
   Loader2,
@@ -20,10 +23,13 @@ import {
   PictureInPicture2,
   Play,
   RotateCcw,
+  Shuffle,
+  SkipBack,
   SkipForward,
   SlidersHorizontal,
   Subtitles,
   Trash2,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -62,6 +68,41 @@ function ensureShakaPolyfills(): boolean {
     return shaka.Player.isBrowserSupported();
   } catch {
     return false;
+  }
+}
+
+interface MediaAudioGraph {
+  ctx: AudioContext;
+  analyser: AnalyserNode;
+  data: Uint8Array<ArrayBuffer>;
+}
+
+const audioGraphByElement = new WeakMap<HTMLMediaElement, MediaAudioGraph>();
+
+function getOrCreateAudioGraph(el: HTMLMediaElement): MediaAudioGraph | null {
+  const existing = audioGraphByElement.get(el);
+  if (existing) {
+    if (existing.ctx.state === "suspended") {
+      void existing.ctx.resume().catch(() => {});
+    }
+    return existing;
+  }
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    const source = ctx.createMediaElementSource(el);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+    analyser.connect(ctx.destination);
+    const data = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+    const graph: MediaAudioGraph = { ctx, analyser, data };
+    audioGraphByElement.set(el, graph);
+    return graph;
+  } catch {
+    return null;
   }
 }
 
@@ -159,6 +200,7 @@ const DescriptionWithTimestamps: React.FC<{
 interface PlayerViewProps {
   video: VideoFeedItem;
   queue: VideoFeedItem[];
+  canPlayPrevious: boolean;
   minimized: boolean;
   defaultQuality: string;
   defaultSpeed: number;
@@ -170,6 +212,9 @@ interface PlayerViewProps {
   onPlayFromQueue: (video: VideoFeedItem) => void;
   onRemoveFromQueue: (videoId: string) => void;
   onPlayNext: () => void;
+  onPlayPrevious: () => void;
+  onShuffleQueue: () => void;
+  onClearQueue: () => void;
   onLocalPlaylistUpdated: () => void;
   onHistoryUpdated: () => void;
 }
@@ -180,6 +225,7 @@ type DrawerTab = "chapters" | "queue" | "info";
 export const PlayerView: React.FC<PlayerViewProps> = ({
   video,
   queue,
+  canPlayPrevious,
   minimized,
   defaultQuality,
   defaultSpeed,
@@ -191,6 +237,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   onPlayFromQueue,
   onRemoveFromQueue,
   onPlayNext,
+  onPlayPrevious,
+  onShuffleQueue,
+  onClearQueue,
   onLocalPlaylistUpdated,
   onHistoryUpdated,
 }) => {
@@ -217,6 +266,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(defaultSpeed || 1.0);
+  const [audioOnly, setAudioOnly] = useState(false);
+  const [skipSilence, setSkipSilence] = useState(false);
+  const [isSkippingNow, setIsSkippingNow] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPipWindow, setIsPipWindow] = useState(false);
 
@@ -228,8 +280,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [sleepTick, setSleepTick] = useState(Date.now());
   const [savedToast, setSavedToast] = useState<string | null>(null);
 
+  // Save Queue as Playlist modal state
+  const [showSaveQueueModal, setShowSaveQueueModal] = useState(false);
+  const [saveQueueTab, setSaveQueueTab] = useState<"new" | "existing">("new");
+  const [saveQueueName, setSaveQueueName] = useState("");
+  const [includeCurrentInSave, setIncludeCurrentInSave] = useState(true);
+  const [savingQueue, setSavingQueue] = useState(false);
+
   const hudTimeoutRef = useRef<number | null>(null);
   const pendingSeekRef = useRef<number>(initialPositionSec);
+  const recoveryAttemptsRef = useRef<number>(0);
+  const recoveringRef = useRef<boolean>(false);
+  const forceRefreshNextRef = useRef<boolean>(false);
   const selectedStreamRef = useRef<StreamOption | null>(null);
   const selectedAudioRef = useRef<AudioTrack | null>(null);
   const speedRef = useRef<number>(speed);
@@ -271,36 +333,75 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   );
 
   const legacyAudioUrl = selectedAudioTrack?.url ?? selectedStream?.audioUrl ?? null;
-  const useLegacySplitAudio = Boolean(!useDashMode && selectedStream && !selectedStream.isMuxed && legacyAudioUrl);
+  const useLegacySplitAudio = Boolean(
+    !useDashMode && selectedStream && !selectedStream.isMuxed && legacyAudioUrl
+  );
+
+  // Mid-video automatic stream recovery (e.g. expired googlevideo URL or transient IO error)
+  const triggerMidVideoRecovery = useCallback(() => {
+    if (recoveringRef.current || recoveryAttemptsRef.current >= 2) {
+      return false;
+    }
+    recoveryAttemptsRef.current += 1;
+    recoveringRef.current = true;
+    const resumeAt = videoRef.current?.currentTime ?? currentTime;
+    if (Number.isFinite(resumeAt) && resumeAt > 0) {
+      pendingSeekRef.current = resumeAt;
+    }
+    forceRefreshNextRef.current = true;
+    flashHud("Reconnecting...");
+    setReloadToken((t) => t + 1);
+    return true;
+  }, [currentTime, flashHud]);
+
+  // Reset recovery counter when switching to a different video
+  useEffect(() => {
+    recoveryAttemptsRef.current = 0;
+    recoveringRef.current = false;
+    forceRefreshNextRef.current = false;
+  }, [video.videoId]);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const forceRefresh = forceRefreshNextRef.current;
+    forceRefreshNextRef.current = false;
+
+    if (!forceRefresh) {
+      setLoading(true);
+      setResolved(null);
+      setSelectedStream(null);
+      setSelectedAudioTrack(null);
+      setSelectedSubtitle(null);
+      setCurrentTime(0);
+      setDuration(0);
+      setBufferedTime(0);
+      pendingSeekRef.current = initialPositionSec;
+    }
     setError(null);
-    setResolved(null);
-    setSelectedStream(null);
-    setSelectedAudioTrack(null);
-    setSelectedSubtitle(null);
     setDashFailed(false);
     setIsEnded(false);
-    setCurrentTime(0);
-    setDuration(0);
-    setBufferedTime(0);
-    pendingSeekRef.current = initialPositionSec;
 
     bridge
-      .resolveVideoStream(video.videoId)
+      .resolveVideoStream(video.videoId, forceRefresh)
       .then((data) => {
         if (cancelled) return;
+        recoveringRef.current = false;
         setResolved(data);
         setDuration(data.durationSeconds || 0);
-        const preferredHeight = Number(defaultQuality) || 1080;
+        const preferredHeight =
+          (forceRefresh ? selectedStreamRef.current?.height : undefined) ??
+          (Number(defaultQuality) || 1080);
         const match =
           data.streams.find((s) => s.height <= preferredHeight) ??
           data.streams[data.streams.length - 1] ??
           null;
         setSelectedStream(match);
+
+        const prevAudioLabel = forceRefresh ? selectedAudioRef.current?.label : null;
         const defaultAudio =
+          (prevAudioLabel
+            ? data.audioTracks?.find((a) => a.label === prevAudioLabel)
+            : undefined) ??
           data.audioTracks?.find((a) => a.isOriginal) ??
           data.audioTracks?.[0] ??
           null;
@@ -309,6 +410,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       })
       .catch(() => {
         if (cancelled) return;
+        recoveringRef.current = false;
         setError("Unable to play this video right now. Please check your connection and try again.");
         setLoading(false);
       });
@@ -369,7 +471,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     shakaPlayerRef.current = player;
 
     const onShakaError = () => {
-      if (!cancelled) {
+      if (cancelled) return;
+      // Attempt fresh stream recovery first; fall back to direct playback if already retried
+      if (!triggerMidVideoRecovery()) {
         setDashFailed(true);
       }
     };
@@ -440,7 +544,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       }
       URL.revokeObjectURL(manifestUrl);
     };
-  }, [useDashMode, dashManifest, selectShakaVariant]);
+  }, [useDashMode, dashManifest, selectShakaVariant, triggerMidVideoRecovery]);
 
   // Keep native HTML5 <track> textTrack mode synced whenever selectedSubtitle changes
   useEffect(() => {
@@ -456,20 +560,79 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => window.clearTimeout(id);
   }, [selectedSubtitle, selectedStream]);
 
+  // Real-time Skip Silence via Web Audio API RMS detector (lazy-initialized only when enabled)
+  useEffect(() => {
+    if (!skipSilence || !isPlaying) {
+      setIsSkippingNow(false);
+      if (videoRef.current) videoRef.current.playbackRate = speed;
+      if (audioRef.current && useLegacySplitAudio) audioRef.current.playbackRate = speed;
+      return;
+    }
+
+    const activeMedia: HTMLMediaElement | null =
+      useLegacySplitAudio && audioRef.current ? audioRef.current : videoRef.current;
+    if (!activeMedia) return;
+
+    const graph = getOrCreateAudioGraph(activeMedia);
+    if (!graph) return;
+
+    let silentTicks = 0;
+    let skipping = false;
+    const id = window.setInterval(() => {
+      const v = videoRef.current;
+      const a = audioRef.current;
+      if (!v || v.paused || v.ended) return;
+
+      graph.analyser.getByteTimeDomainData(graph.data);
+      let sumSq = 0;
+      for (let i = 0; i < graph.data.length; i++) {
+        const norm = (graph.data[i] - 128) / 128;
+        sumSq += norm * norm;
+      }
+      const rms = Math.sqrt(sumSq / graph.data.length);
+
+      if (rms < 0.014) {
+        silentTicks += 1;
+        if (!skipping && silentTicks >= 3) {
+          skipping = true;
+          const boost = Math.min(3.0, Math.max(speedRef.current * 1.85, 2.25));
+          v.playbackRate = boost;
+          if (a && useLegacySplitAudio) a.playbackRate = boost;
+          setIsSkippingNow(true);
+        }
+      } else if (rms >= 0.018) {
+        silentTicks = 0;
+        if (skipping) {
+          skipping = false;
+          v.playbackRate = speedRef.current;
+          if (a && useLegacySplitAudio) a.playbackRate = speedRef.current;
+          setIsSkippingNow(false);
+        }
+      }
+    }, 80);
+
+    return () => {
+      window.clearInterval(id);
+      setIsSkippingNow(false);
+      if (videoRef.current) videoRef.current.playbackRate = speedRef.current;
+      if (audioRef.current && useLegacySplitAudio) audioRef.current.playbackRate = speedRef.current;
+    };
+  }, [skipSilence, isPlaying, speed, useLegacySplitAudio]);
+
   useEffect(() => {
     const v = videoRef.current;
     const a = audioRef.current;
     if (v) {
-      v.playbackRate = speed;
+      if (!isSkippingNow) v.playbackRate = speed;
       v.volume = useLegacySplitAudio ? 0 : volume;
       v.muted = useLegacySplitAudio ? true : muted;
     }
     if (a && useLegacySplitAudio) {
-      a.playbackRate = speed;
+      if (!isSkippingNow) a.playbackRate = speed;
       a.volume = volume;
       a.muted = muted;
     }
-  }, [speed, volume, muted, useLegacySplitAudio]);
+  }, [speed, volume, muted, useLegacySplitAudio, isSkippingNow]);
 
   const persistProgress = useCallback(() => {
     const v = videoRef.current;
@@ -577,6 +740,17 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     [duration, useLegacySplitAudio, isEnded]
   );
 
+  const handlePreviousTrack = useCallback(() => {
+    const pos = videoRef.current?.currentTime ?? currentTime;
+    if (pos > 3 || !canPlayPrevious) {
+      seekTo(0);
+      syncPlay();
+      flashHud("Restarted");
+      return;
+    }
+    onPlayPrevious();
+  }, [currentTime, canPlayPrevious, seekTo, syncPlay, flashHud, onPlayPrevious]);
+
   const handleQualitySwitch = (option: StreamOption) => {
     const inDash = Boolean(
       dashManifest &&
@@ -665,7 +839,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [isPipWindow, isFullscreen]);
 
   useEffect(() => {
-    if (minimized) return;
+    if (minimized || showSaveQueueModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
@@ -673,6 +847,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       if (e.code === "Space" || e.key.toLowerCase() === "k") {
         e.preventDefault();
         togglePlay();
+      } else if (e.shiftKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        if (queue.length > 0) onPlayNext();
+      } else if (e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        handlePreviousTrack();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         seekTo((videoRef.current?.currentTime ?? 0) + 5);
@@ -751,7 +931,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     minimized,
+    showSaveQueueModal,
     togglePlay,
+    handlePreviousTrack,
+    onPlayNext,
+    queue.length,
     seekTo,
     flashHud,
     toggleSubtitlesShortcut,
@@ -772,8 +956,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     });
     navigator.mediaSession.setActionHandler("play", () => syncPlay());
     navigator.mediaSession.setActionHandler("pause", () => syncPause());
+    navigator.mediaSession.setActionHandler("previoustrack", () => handlePreviousTrack());
     navigator.mediaSession.setActionHandler("nexttrack", queue.length > 0 ? onPlayNext : null);
-  }, [resolved, syncPlay, syncPause, queue.length, onPlayNext]);
+  }, [resolved, syncPlay, syncPause, handlePreviousTrack, queue.length, onPlayNext]);
 
   const activeChapter = useMemo(() => {
     if (!chapters.length) return null;
@@ -783,6 +968,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       ) ?? null
     );
   }, [chapters, currentTime]);
+
+  const showToast = (msg: string) => {
+    setSavedToast(msg);
+    setTimeout(() => setSavedToast(null), 2000);
+  };
 
   const handleSaveToLocalPlaylist = async (playlistId: string, playlistName: string) => {
     await bridge.addVideoToLocalPlaylist({
@@ -797,8 +987,83 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     });
     onLocalPlaylistUpdated();
     setPopover("none");
-    setSavedToast(`Saved to ${playlistName}`);
-    setTimeout(() => setSavedToast(null), 1800);
+    showToast(`Saved to ${playlistName}`);
+  };
+
+  const buildQueueItemsToSave = () => {
+    const items: VideoFeedItem[] = [];
+    if (includeCurrentInSave) {
+      items.push({
+        videoId: video.videoId,
+        title: resolved?.title ?? video.title,
+        channelName: resolved?.channelName ?? video.channelName,
+        channelId: resolved?.channelId ?? video.channelId,
+        thumbnailUrl: resolved?.thumbnailUrl ?? video.thumbnailUrl,
+        publishedAt: video.publishedAt,
+        durationSeconds: Math.floor(duration || video.durationSeconds || 0),
+        isShort: video.isShort,
+      });
+    }
+    for (const qItem of queue) {
+      if (!items.some((i) => i.videoId === qItem.videoId)) {
+        items.push(qItem);
+      }
+    }
+    return items;
+  };
+
+  const handleSaveQueueToNew = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = saveQueueName.trim();
+    const items = buildQueueItemsToSave();
+    if (!name || items.length === 0) return;
+    setSavingQueue(true);
+    try {
+      const created = await bridge.createLocalPlaylist(name);
+      for (const item of items) {
+        await bridge.addVideoToLocalPlaylist({
+          playlistId: created.id,
+          videoId: item.videoId,
+          title: item.title,
+          channelName: item.channelName,
+          channelId: item.channelId,
+          thumbnailUrl: item.thumbnailUrl,
+          durationSeconds: Math.floor(item.durationSeconds || 0),
+          addedAt: Date.now(),
+        });
+      }
+      onLocalPlaylistUpdated();
+      setShowSaveQueueModal(false);
+      setSaveQueueName("");
+      showToast(`Saved ${items.length} video${items.length === 1 ? "" : "s"} to ${created.name}`);
+    } finally {
+      setSavingQueue(false);
+    }
+  };
+
+  const handleSaveQueueToExisting = async (playlistId: string, playlistName: string) => {
+    const items = buildQueueItemsToSave();
+    if (items.length === 0) return;
+    setSavingQueue(true);
+    try {
+      for (const item of items) {
+        await bridge.addVideoToLocalPlaylist({
+          playlistId,
+          videoId: item.videoId,
+          title: item.title,
+          channelName: item.channelName,
+          channelId: item.channelId,
+          thumbnailUrl: item.thumbnailUrl,
+          durationSeconds: Math.floor(item.durationSeconds || 0),
+          addedAt: Date.now(),
+        });
+      }
+      onLocalPlaylistUpdated();
+      setShowSaveQueueModal(false);
+      showToast(`Added ${items.length} video${items.length === 1 ? "" : "s"} to ${playlistName}`);
+    } finally {
+      setSavingQueue(false);
+    }
   };
 
   const sleepRemainingMs =
@@ -937,7 +1202,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   <div style={{ display: "flex", gap: 8 }}>
                     <button
                       className="btn btn-primary btn-sm"
-                      onClick={() => setReloadToken((t) => t + 1)}
+                      onClick={() => {
+                        recoveryAttemptsRef.current = 0;
+                        forceRefreshNextRef.current = true;
+                        setReloadToken((t) => t + 1);
+                      }}
                     >
                       <RotateCcw size={13} /> Retry
                     </button>
@@ -955,6 +1224,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     crossOrigin="anonymous"
                     src={useDashMode ? undefined : selectedStream.videoUrl}
                     playsInline
+                    style={
+                      audioOnly
+                        ? { opacity: 0, pointerEvents: "none", position: "absolute", width: 1, height: 1 }
+                        : undefined
+                    }
                     onLoadedMetadata={(e) => {
                       const el = e.currentTarget;
                       if (Number.isFinite(el.duration) && el.duration > 0) {
@@ -972,6 +1246,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         el.volume = useLegacySplitAudio ? 0 : volume;
                         el.muted = useLegacySplitAudio ? true : muted;
                         syncPlay();
+                      }
+                    }}
+                    onError={() => {
+                      if (!useDashMode) {
+                        if (!triggerMidVideoRecovery()) {
+                          setError("Playback was interrupted. Click Retry to resume.");
+                        }
                       }
                     }}
                     onTimeUpdate={(e) => {
@@ -1004,6 +1285,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       }
                     }}
                     onPlaying={() => {
+                      recoveryAttemptsRef.current = 0;
                       setIsPlaying(true);
                       if (audioRef.current && useLegacySplitAudio) {
                         audioRef.current.currentTime = videoRef.current?.currentTime ?? 0;
@@ -1018,12 +1300,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     }}
                     onEnded={() => {
                       setIsPlaying(false);
-                      setIsEnded(true);
                       audioRef.current?.pause();
                       persistProgress();
                       if (sleepTimer.mode === "end_of_video") {
                         setSleepTimer({ mode: "off", endsAtMs: null });
+                        setIsEnded(true);
                         flashHud("Sleep Timer · Stopped after video");
+                      } else if (queue.length > 0) {
+                        onPlayNext();
+                      } else {
+                        setIsEnded(true);
                       }
                     }}
                   >
@@ -1041,6 +1327,34 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
                   {useLegacySplitAudio && legacyAudioUrl && (
                     <audio ref={audioRef} src={legacyAudioUrl} preload="auto" />
+                  )}
+
+                  {audioOnly && !loading && !error && (
+                    <div className="audio-only-stage" onClick={(e) => e.stopPropagation()}>
+                      <div className="audio-only-art">
+                        <img
+                          src={resolved?.thumbnailUrl ?? video.thumbnailUrl}
+                          alt={resolved?.title ?? video.title}
+                        />
+                        <div className="audio-only-badge mono">
+                          <Headphones size={12} /> Audio Only
+                        </div>
+                      </div>
+                      <div className="audio-only-title">{resolved?.title ?? video.title}</div>
+                      <div className="audio-only-channel">
+                        {resolved?.channelName ?? video.channelName}
+                        {activeChapter ? ` · ${activeChapter.title}` : ""}
+                      </div>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setAudioOnly(false);
+                          flashHud("Video Restored");
+                        }}
+                      >
+                        <Video size={13} /> Show Video
+                      </button>
+                    </div>
                   )}
                 </>
               )}
@@ -1266,11 +1580,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
                 <div className="controls-row">
                   <div className="controls-group">
+                    <button
+                      className="ctrl-btn"
+                      onClick={handlePreviousTrack}
+                      title="Previous / Restart (Shift+B)"
+                    >
+                      <SkipBack size={16} />
+                    </button>
                     <button className="ctrl-btn" onClick={togglePlay} title="Play / Pause (Space)">
                       {isPlaying ? <Pause size={17} /> : <Play size={17} />}
                     </button>
                     {queue.length > 0 && (
-                      <button className="ctrl-btn" onClick={onPlayNext} title="Play Next">
+                      <button className="ctrl-btn" onClick={onPlayNext} title="Play Next (Shift+N)">
                         <SkipForward size={16} />
                       </button>
                     )}
@@ -1292,15 +1613,30 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         setMuted(false);
                         setVolume(Number(e.target.value));
                       }}
-                      style={{ width: 72, accentColor: "#ededed", cursor: "pointer" }}
+                      style={{ width: 68, accentColor: "#ededed", cursor: "pointer" }}
                     />
 
-                    <span className="mono" style={{ fontSize: 12, color: "#a1a1aa", marginLeft: 6 }}>
+                    <span className="mono" style={{ fontSize: 12, color: "#a1a1aa", marginLeft: 4 }}>
                       {formatPlayerTime(currentTime)} / {formatPlayerTime(duration)}
                     </span>
                   </div>
 
                   <div className="controls-group">
+                    <button
+                      className={`ctrl-btn ${skipSilence ? "active" : ""}`}
+                      onClick={() => {
+                        setSkipSilence((prev) => {
+                          const next = !prev;
+                          flashHud(next ? "Skip Silence · On" : "Skip Silence · Off");
+                          return next;
+                        });
+                      }}
+                      title="Skip Silence"
+                    >
+                      <AudioLines size={14} />
+                      {isSkippingNow && <span className="silence-pulse-dot" />}
+                    </button>
+
                     <button
                       className={`ctrl-btn mono ${popover === "speed" ? "active" : ""}`}
                       onClick={() => setPopover((p) => (p === "speed" ? "none" : "speed"))}
@@ -1317,7 +1653,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         title="Audio Language"
                       >
                         <Languages size={14} />
-                        <span style={{ maxWidth: 68, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span style={{ maxWidth: 64, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {selectedAudioTrack?.languageCode?.split("-")[0]?.toUpperCase() ||
                             selectedAudioTrack?.label ||
                             "Audio"}
@@ -1344,6 +1680,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     >
                       <SlidersHorizontal size={14} />
                       {selectedStream ? `${selectedStream.height}p` : "Auto"}
+                    </button>
+
+                    <button
+                      className={`ctrl-btn ${audioOnly ? "active" : ""}`}
+                      onClick={() => {
+                        setAudioOnly((prev) => {
+                          const next = !prev;
+                          flashHud(next ? "Audio Only" : "Video Mode");
+                          return next;
+                        });
+                      }}
+                      title="Audio-Only Mode"
+                    >
+                      <Headphones size={14} />
                     </button>
 
                     <button
@@ -1442,13 +1792,49 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
                 {drawerTab === "queue" && (
                   <>
+                    <div className="queue-toolbar">
+                      <button
+                        className="btn btn-sm"
+                        disabled={queue.length < 2}
+                        onClick={() => {
+                          onShuffleQueue();
+                          flashHud("Queue Shuffled");
+                        }}
+                        title="Shuffle Queue"
+                      >
+                        <Shuffle size={12} /> Shuffle
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setSaveQueueTab(localPlaylists.length > 0 ? "new" : "new");
+                          setIncludeCurrentInSave(true);
+                          setShowSaveQueueModal(true);
+                        }}
+                        title="Save Queue as Local Playlist"
+                      >
+                        <FolderPlus size={12} /> Save
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        disabled={queue.length === 0}
+                        onClick={onClearQueue}
+                        title="Clear Queue"
+                      >
+                        Clear
+                      </button>
+                    </div>
+
                     {queue.length === 0 ? (
                       <div style={{ fontSize: 12.5, color: "var(--text-muted)", padding: 12 }}>
-                        Queue is empty. Add videos from your feed or playlists.
+                        Queue is empty. Hover any video card to Play Next or Add to Queue.
                       </div>
                     ) : (
-                      queue.map((item) => (
+                      queue.map((item, idx) => (
                         <div key={item.videoId} className="list-row" style={{ padding: "8px 10px" }}>
+                          <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)", width: 16 }}>
+                            {idx + 1}
+                          </span>
                           <button
                             style={{ flex: 1, minWidth: 0, textAlign: "left" }}
                             onClick={() => onPlayFromQueue(item)}
@@ -1519,6 +1905,102 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         </div>
       </div>
 
+      {showSaveQueueModal && (
+        <div className="modal-overlay" onClick={() => setShowSaveQueueModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+              <FolderPlus size={15} /> Save Queue as Playlist
+            </div>
+
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12.5,
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={includeCurrentInSave}
+                onChange={(e) => setIncludeCurrentInSave(e.target.checked)}
+              />
+              Include currently playing video ({buildQueueItemsToSave().length} total)
+            </label>
+
+            {localPlaylists.length > 0 && (
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${saveQueueTab === "new" ? "btn-primary" : ""}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setSaveQueueTab("new")}
+                >
+                  New Playlist
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${saveQueueTab === "existing" ? "btn-primary" : ""}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setSaveQueueTab("existing")}
+                >
+                  Existing ({localPlaylists.length})
+                </button>
+              </div>
+            )}
+
+            {saveQueueTab === "new" || localPlaylists.length === 0 ? (
+              <form onSubmit={handleSaveQueueToNew} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <input
+                  type="text"
+                  autoFocus
+                  className="input"
+                  value={saveQueueName}
+                  onChange={(e) => setSaveQueueName(e.target.value)}
+                  placeholder="Playlist name (e.g. Watch Queue)"
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setShowSaveQueueModal(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={savingQueue || !saveQueueName.trim() || buildQueueItemsToSave().length === 0}
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="row-list" style={{ maxHeight: 220, overflowY: "auto" }}>
+                {localPlaylists.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    className="list-row"
+                    disabled={savingQueue || buildQueueItemsToSave().length === 0}
+                    onClick={() => handleSaveQueueToExisting(lp.id, lp.name)}
+                    style={{ textAlign: "left" }}
+                  >
+                    <span style={{ fontSize: 13, fontWeight: 500 }}>{lp.name}</span>
+                    <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      {lp.videoCount}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {minimized && (
         <MiniPlayer
           title={resolved?.title ?? video.title}
@@ -1526,7 +2008,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           thumbnailUrl={resolved?.thumbnailUrl ?? video.thumbnailUrl}
           isPlaying={isPlaying}
           progressRatio={progressRatio}
+          hasNext={queue.length > 0}
           onTogglePlay={togglePlay}
+          onPlayNext={onPlayNext}
           onExpand={onExpand}
           onClose={onClose}
         />

@@ -424,7 +424,7 @@
 .video-card-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -610,6 +610,62 @@
   line-height: 1.4;
 }
 
+/* Audio-Only Stage */
+.audio-only-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 28px;
+  text-align: center;
+  max-width: 440px;
+}
+
+.audio-only-art {
+  position: relative;
+  width: 280px;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #111113;
+}
+
+.audio-only-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: grayscale(18%) brightness(0.9);
+}
+
+.audio-only-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(9, 9, 11, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ededed;
+  font-size: 10.5px;
+}
+
+.audio-only-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #ededed;
+  line-height: 1.35;
+}
+
+.audio-only-channel {
+  font-size: 12.5px;
+  color: #a1a1aa;
+}
+
 /* Center Gesture HUD */
 .gesture-hud {
   position: absolute;
@@ -667,7 +723,7 @@
 .controls-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .ctrl-btn {
@@ -693,6 +749,13 @@
 .ctrl-btn.active {
   background: rgba(255, 255, 255, 0.16);
   color: #ffffff;
+}
+
+.silence-pulse-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ffffff;
 }
 
 /* ── Chapter-Notched Scrubber ───────────────────────────────────────────── */
@@ -858,6 +921,15 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.queue-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--hairline);
 }
 
 .chapter-row {

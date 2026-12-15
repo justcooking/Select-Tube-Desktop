@@ -1,5 +1,5 @@
 import React from "react";
-import { Maximize2, Pause, Play, X } from "lucide-react";
+import { Maximize2, Pause, Play, SkipForward, X } from "lucide-react";
 
 interface MiniPlayerProps {
   title: string;
@@ -7,7 +7,9 @@ interface MiniPlayerProps {
   thumbnailUrl: string;
   isPlaying: boolean;
   progressRatio: number;
+  hasNext?: boolean;
   onTogglePlay: () => void;
+  onPlayNext?: () => void;
   onExpand: () => void;
   onClose: () => void;
 }
@@ -18,7 +20,9 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   thumbnailUrl,
   isPlaying,
   progressRatio,
+  hasNext = false,
   onTogglePlay,
+  onPlayNext,
   onExpand,
   onClose,
 }) => {
@@ -33,6 +37,11 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
         <button className="ctrl-btn" onClick={onTogglePlay} title={isPlaying ? "Pause" : "Play"}>
           {isPlaying ? <Pause size={16} /> : <Play size={16} />}
         </button>
+        {hasNext && onPlayNext && (
+          <button className="ctrl-btn" onClick={onPlayNext} title="Play Next">
+            <SkipForward size={15} />
+          </button>
+        )}
         <button className="ctrl-btn" onClick={onExpand} title="Expand Player">
           <Maximize2 size={14} />
         </button>

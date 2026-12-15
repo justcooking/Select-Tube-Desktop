@@ -301,12 +301,15 @@ async fn resolve_playlist(state: State<'_, AppState>, input: String) -> Result<R
 async fn get_or_resolve_stream(
     state: &AppState,
     video_id: &str,
+    force_refresh: bool,
 ) -> Result<ResolvedVideoStream, String> {
     let vid = video_id.trim().to_string();
     let now = Instant::now();
     {
-        let cache = state.stream_cache.lock().await;
-        if let Some(entry) = cache.get(&vid) {
+        let mut cache = state.stream_cache.lock().await;
+        if force_refresh {
+            cache.remove(&vid);
+        } else if let Some(entry) = cache.get(&vid) {
             if entry.expires_at > now {
                 return Ok(entry.stream.clone());
             }
@@ -372,13 +375,14 @@ async fn get_or_resolve_stream(
 async fn resolve_video_stream(
     state: State<'_, AppState>,
     video_id: String,
+    force_refresh: Option<bool>,
 ) -> Result<ResolvedVideoStream, String> {
-    get_or_resolve_stream(&state, &video_id).await
+    get_or_resolve_stream(&state, &video_id, force_refresh.unwrap_or(false)).await
 }
 
 #[tauri::command]
 async fn prefetch_video_stream(state: State<'_, AppState>, video_id: String) -> Result<(), String> {
-    let _ = get_or_resolve_stream(&state, &video_id).await;
+    let _ = get_or_resolve_stream(&state, &video_id, false).await;
     Ok(())
 }
 

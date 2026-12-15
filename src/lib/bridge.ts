@@ -281,8 +281,10 @@ export const bridge = {
     throw new Error("Open the SelectTube desktop app to load playlists.");
   },
 
-  async resolveVideoStream(videoId: string): Promise<ResolvedVideoStream> {
-    if (isTauri()) return invoke<ResolvedVideoStream>("resolve_video_stream", { videoId });
+  async resolveVideoStream(videoId: string, forceRefresh = false): Promise<ResolvedVideoStream> {
+    if (isTauri()) {
+      return invoke<ResolvedVideoStream>("resolve_video_stream", { videoId, forceRefresh });
+    }
     throw new Error("Open the SelectTube desktop app to play videos.");
   },
 
