@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Clock,
   Gauge,
+  Languages,
   ListMusic,
   Loader2,
   Maximize,
@@ -21,21 +22,29 @@ import {
   RotateCcw,
   SkipForward,
   SlidersHorizontal,
+  Subtitles,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
 import type {
+  AudioTrack,
   LocalPlaylist,
   ResolvedVideoStream,
   SleepTimerState,
   StreamOption,
+  SubtitleTrack,
+  VideoChapter,
   VideoFeedItem,
 } from "../../types";
 import { bridge } from "../../lib/bridge";
 import { buildDashManifest } from "../../lib/dashManifest";
-import { formatCountdown, formatPlayerTime } from "../../lib/format";
+import {
+  formatCountdown,
+  formatPlayerTime,
+  parseTimestampToSeconds,
+} from "../../lib/format";
 import { PlayerScrubber } from "./PlayerScrubber";
 import { PlaybackSpeedDial } from "./PlaybackSpeedDial";
 import { MiniPlayer } from "./MiniPlayer";
@@ -64,6 +73,89 @@ function qualityBadge(opt: StreamOption): string | null {
   return fpsTag;
 }
 
+const INLINE_TIMESTAMP_RE = /\b((?:\d{1,2}:)?[0-5]?\d:[0-5]\d)\b/g;
+const CHAPTER_START_RE =
+  /^\s*[-•*]?\s*(?:\[|\()?((\d{1,2}:)?[0-5]?\d:[0-5]\d)(?:\]|\))?\s*[-–—:]?\s*(.+)$/;
+const CHAPTER_END_RE =
+  /^\s*(.+?)\s*[-–—:]?\s*(?:\[|\()?((\d{1,2}:)?[0-5]?\d:[0-5]\d)(?:\]|\))?\s*$/;
+
+function parseChaptersFromDescription(
+  description: string | null | undefined,
+  durationSec: number
+): VideoChapter[] {
+  if (!description) return [];
+  const found = new Map<number, string>();
+  for (const rawLine of description.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const mStart = CHAPTER_START_RE.exec(line);
+    if (mStart) {
+      const sec = parseTimestampToSeconds(mStart[1]);
+      const title = mStart[3].replace(/^[-–—:\s]+/, "").trim();
+      if (sec !== null && title && (durationSec <= 0 || sec < durationSec) && !found.has(sec)) {
+        found.set(sec, title);
+        continue;
+      }
+    }
+    const mEnd = CHAPTER_END_RE.exec(line);
+    if (mEnd) {
+      const title = mEnd[1].replace(/^[-–—:\s]+/, "").trim();
+      const sec = parseTimestampToSeconds(mEnd[2]);
+      if (sec !== null && title && (durationSec <= 0 || sec < durationSec) && !found.has(sec)) {
+        found.set(sec, title);
+      }
+    }
+  }
+  if (found.size < 2) return [];
+  const sorted = [...found.entries()].sort((a, b) => a[0] - b[0]);
+  return sorted.map(([start, title], idx) => {
+    const end = idx + 1 < sorted.length ? sorted[idx + 1][0] : durationSec;
+    return { title, startSeconds: start, endSeconds: Math.max(start, end) };
+  });
+}
+
+const DescriptionWithTimestamps: React.FC<{
+  text: string;
+  durationSec: number;
+  onSeek: (sec: number) => void;
+}> = ({ text, durationSec, onSeek }) => {
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  const regex = new RegExp(INLINE_TIMESTAMP_RE.source, "g");
+
+  while ((match = regex.exec(text)) !== null) {
+    const ts = match[1];
+    const startIdx = match.index;
+    const sec = parseTimestampToSeconds(ts);
+    const valid = sec !== null && (durationSec <= 0 || sec <= durationSec);
+    if (startIdx > lastIndex) {
+      parts.push(text.slice(lastIndex, startIdx));
+    }
+    if (valid && sec !== null) {
+      parts.push(
+        <button
+          key={`${startIdx}-${ts}`}
+          type="button"
+          className="timestamp-link mono"
+          onClick={() => onSeek(sec)}
+        >
+          {ts}
+        </button>
+      );
+    } else {
+      parts.push(ts);
+    }
+    lastIndex = startIdx + ts.length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+
+  return <>{parts}</>;
+};
+
 interface PlayerViewProps {
   video: VideoFeedItem;
   queue: VideoFeedItem[];
@@ -82,7 +174,7 @@ interface PlayerViewProps {
   onHistoryUpdated: () => void;
 }
 
-type PopoverType = "none" | "speed" | "quality" | "sleep" | "save";
+type PopoverType = "none" | "speed" | "quality" | "audio" | "subtitles" | "sleep" | "save";
 type DrawerTab = "chapters" | "queue" | "info";
 
 export const PlayerView: React.FC<PlayerViewProps> = ({
@@ -110,6 +202,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const [resolved, setResolved] = useState<ResolvedVideoStream | null>(null);
   const [selectedStream, setSelectedStream] = useState<StreamOption | null>(null);
+  const [selectedAudioTrack, setSelectedAudioTrack] = useState<AudioTrack | null>(null);
+  const [selectedSubtitle, setSelectedSubtitle] = useState<SubtitleTrack | null>(null);
   const [dashFailed, setDashFailed] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -137,11 +231,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const hudTimeoutRef = useRef<number | null>(null);
   const pendingSeekRef = useRef<number>(initialPositionSec);
   const selectedStreamRef = useRef<StreamOption | null>(null);
+  const selectedAudioRef = useRef<AudioTrack | null>(null);
   const speedRef = useRef<number>(speed);
   const volumeRef = useRef<number>(volume);
   const mutedRef = useRef<boolean>(muted);
 
   selectedStreamRef.current = selectedStream;
+  selectedAudioRef.current = selectedAudioTrack;
   speedRef.current = speed;
   volumeRef.current = volume;
   mutedRef.current = muted;
@@ -152,6 +248,15 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     hudTimeoutRef.current = window.setTimeout(() => setHudText(null), 900);
   }, []);
 
+  const chapters = useMemo(() => {
+    if (!resolved) return [];
+    if (resolved.chapters && resolved.chapters.length > 0) return resolved.chapters;
+    return parseChaptersFromDescription(resolved.description, duration || resolved.durationSeconds || 0);
+  }, [resolved, duration]);
+
+  const audioTracks = resolved?.audioTracks ?? [];
+  const subtitles = resolved?.subtitles ?? [];
+
   const dashManifest = useMemo(() => {
     if (!resolved || dashFailed) return null;
     if (!ensureShakaPolyfills()) return null;
@@ -159,9 +264,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [resolved, dashFailed]);
 
   const useDashMode = Boolean(
-    dashManifest && selectedStream && dashManifest.videoStreamIds.has(selectedStream.id)
+    dashManifest &&
+      selectedStream &&
+      dashManifest.videoStreamIds.has(selectedStream.id) &&
+      (!selectedAudioTrack || dashManifest.audioTrackIds.has(selectedAudioTrack.id))
   );
-  const useLegacySplitAudio = Boolean(!useDashMode && selectedStream?.audioUrl);
+
+  const legacyAudioUrl = selectedAudioTrack?.url ?? selectedStream?.audioUrl ?? null;
+  const useLegacySplitAudio = Boolean(!useDashMode && selectedStream && !selectedStream.isMuxed && legacyAudioUrl);
 
   useEffect(() => {
     let cancelled = false;
@@ -169,6 +279,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setError(null);
     setResolved(null);
     setSelectedStream(null);
+    setSelectedAudioTrack(null);
+    setSelectedSubtitle(null);
     setDashFailed(false);
     setIsEnded(false);
     setCurrentTime(0);
@@ -188,6 +300,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           data.streams[data.streams.length - 1] ??
           null;
         setSelectedStream(match);
+        const defaultAudio =
+          data.audioTracks?.find((a) => a.isOriginal) ??
+          data.audioTracks?.[0] ??
+          null;
+        setSelectedAudioTrack(defaultAudio);
         setLoading(false);
       })
       .catch(() => {
@@ -207,16 +324,26 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     void bridge.prefetchVideoStream(nextId);
   }, [queue[0]?.videoId, resolved, video.videoId]);
 
-  const selectShakaVariantForStream = useCallback(
-    (player: ShakaPlayerInstance, stream: StreamOption) => {
+  const selectShakaVariant = useCallback(
+    (player: ShakaPlayerInstance, stream: StreamOption, audio: AudioTrack | null) => {
       const tracks: ShakaTrack[] = player.getVariantTracks();
       if (!tracks.length) return;
-      const exact =
+      const exactBoth =
+        audio
+          ? tracks.find(
+              (t) => t.originalVideoId === stream.id && t.originalAudioId === audio.id
+            ) ??
+            tracks.find(
+              (t) => t.height === stream.height && t.originalAudioId === audio.id
+            )
+          : undefined;
+      const fallback =
+        exactBoth ??
         tracks.find((t) => t.originalVideoId === stream.id) ??
         tracks.find((t) => t.height === stream.height) ??
         tracks[0];
-      if (exact) {
-        player.selectVariantTrack(exact, true);
+      if (fallback) {
+        player.selectVariantTrack(fallback, true);
       }
     },
     []
@@ -281,7 +408,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
         pendingSeekRef.current = 0;
         if (selectedStreamRef.current) {
-          selectShakaVariantForStream(player, selectedStreamRef.current);
+          selectShakaVariant(player, selectedStreamRef.current, selectedAudioRef.current);
         }
 
         videoEl.playbackRate = speedRef.current;
@@ -313,7 +440,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       }
       URL.revokeObjectURL(manifestUrl);
     };
-  }, [useDashMode, dashManifest, selectShakaVariantForStream]);
+  }, [useDashMode, dashManifest, selectShakaVariant]);
+
+  // Keep native HTML5 <track> textTrack mode synced whenever selectedSubtitle changes
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const applyTrackMode = () => {
+      for (let i = 0; i < v.textTracks.length; i++) {
+        v.textTracks[i].mode = selectedSubtitle ? "showing" : "disabled";
+      }
+    };
+    applyTrackMode();
+    const id = window.setTimeout(applyTrackMode, 120);
+    return () => window.clearTimeout(id);
+  }, [selectedSubtitle, selectedStream]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -437,9 +578,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   );
 
   const handleQualitySwitch = (option: StreamOption) => {
-    const inDash = Boolean(dashManifest && dashManifest.videoStreamIds.has(option.id));
+    const inDash = Boolean(
+      dashManifest &&
+        dashManifest.videoStreamIds.has(option.id) &&
+        (!selectedAudioTrack || dashManifest.audioTrackIds.has(selectedAudioTrack.id))
+    );
     if (useDashMode && inDash && shakaPlayerRef.current) {
-      selectShakaVariantForStream(shakaPlayerRef.current, option);
+      selectShakaVariant(shakaPlayerRef.current, option, selectedAudioTrack);
       setSelectedStream(option);
       setPopover("none");
       flashHud(`Quality · ${option.height}p`);
@@ -452,6 +597,49 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     setPopover("none");
     flashHud(`Quality · ${option.height}p`);
   };
+
+  const handleAudioSwitch = (track: AudioTrack) => {
+    const inDash = Boolean(
+      dashManifest &&
+        selectedStream &&
+        dashManifest.videoStreamIds.has(selectedStream.id) &&
+        dashManifest.audioTrackIds.has(track.id)
+    );
+    if (useDashMode && inDash && shakaPlayerRef.current && selectedStream) {
+      selectShakaVariant(shakaPlayerRef.current, selectedStream, track);
+      setSelectedAudioTrack(track);
+      setPopover("none");
+      flashHud(`Audio · ${track.label || "Default"}`);
+      return;
+    }
+
+    const resumeAt = videoRef.current?.currentTime ?? currentTime;
+    pendingSeekRef.current = resumeAt;
+    setSelectedAudioTrack(track);
+    setPopover("none");
+    flashHud(`Audio · ${track.label || "Default"}`);
+  };
+
+  const handleSubtitleSwitch = (sub: SubtitleTrack | null) => {
+    setSelectedSubtitle(sub);
+    setPopover("none");
+    flashHud(sub ? `Subtitles · ${sub.displayName}` : "Subtitles Off");
+  };
+
+  const toggleSubtitlesShortcut = useCallback(() => {
+    if (!subtitles.length) return;
+    if (selectedSubtitle) {
+      setSelectedSubtitle(null);
+      flashHud("Subtitles Off");
+    } else {
+      const preferred =
+        subtitles.find((s) => s.languageCode.toLowerCase().startsWith("en") && !s.isAutoGenerated) ??
+        subtitles.find((s) => s.languageCode.toLowerCase().startsWith("en")) ??
+        subtitles[0];
+      setSelectedSubtitle(preferred);
+      flashHud(`Subtitles · ${preferred.displayName}`);
+    }
+  }, [subtitles, selectedSubtitle, flashHud]);
 
   const toggleFullscreen = useCallback(async () => {
     const next = !isFullscreen;
@@ -522,6 +710,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
           flashHud(!m ? "Muted" : "Unmuted");
           return !m;
         });
+      } else if (e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        toggleSubtitlesShortcut();
       } else if (e.key.toLowerCase() === "f") {
         e.preventDefault();
         toggleFullscreen();
@@ -563,6 +754,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     togglePlay,
     seekTo,
     flashHud,
+    toggleSubtitlesShortcut,
     toggleFullscreen,
     togglePipWindow,
     onMinimize,
@@ -584,13 +776,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [resolved, syncPlay, syncPause, queue.length, onPlayNext]);
 
   const activeChapter = useMemo(() => {
-    if (!resolved?.chapters?.length) return null;
+    if (!chapters.length) return null;
     return (
-      resolved.chapters.find(
+      chapters.find(
         (c) => currentTime >= c.startSeconds && currentTime < c.endSeconds
       ) ?? null
     );
-  }, [resolved, currentTime]);
+  }, [chapters, currentTime]);
 
   const handleSaveToLocalPlaylist = async (playlistId: string, playlistName: string) => {
     await bridge.addVideoToLocalPlaylist({
@@ -760,6 +952,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 <>
                   <video
                     ref={videoRef}
+                    crossOrigin="anonymous"
                     src={useDashMode ? undefined : selectedStream.videoUrl}
                     playsInline
                     onLoadedMetadata={(e) => {
@@ -833,10 +1026,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         flashHud("Sleep Timer · Stopped after video");
                       }
                     }}
-                  />
+                  >
+                    {selectedSubtitle && (
+                      <track
+                        key={selectedSubtitle.url}
+                        kind="subtitles"
+                        src={selectedSubtitle.url}
+                        srcLang={selectedSubtitle.languageCode || "en"}
+                        label={selectedSubtitle.displayName}
+                        default
+                      />
+                    )}
+                  </video>
 
-                  {useLegacySplitAudio && selectedStream.audioUrl && (
-                    <audio ref={audioRef} src={selectedStream.audioUrl} preload="auto" />
+                  {useLegacySplitAudio && legacyAudioUrl && (
+                    <audio ref={audioRef} src={legacyAudioUrl} preload="auto" />
                   )}
                 </>
               )}
@@ -907,6 +1111,72 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {popover === "audio" && audioTracks.length > 0 && (
+              <div className="player-popover" style={{ width: 240, maxHeight: 300, overflowY: "auto" }}>
+                <div className="panel-title" style={{ marginBottom: 8 }}>
+                  Audio Track
+                </div>
+                <div className="row-list">
+                  {audioTracks.map((track) => (
+                    <button
+                      key={track.id}
+                      className={`chapter-row ${selectedAudioTrack?.id === track.id ? "active" : ""}`}
+                      onClick={() => handleAudioSwitch(track)}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {track.label || "Default"}
+                      </span>
+                      {track.isOriginal && (
+                        <span className="mono" style={{ fontSize: 10.5, color: "#a1a1aa", flexShrink: 0 }}>
+                          Original
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {popover === "subtitles" && (
+              <div className="player-popover" style={{ width: 240, maxHeight: 300, overflowY: "auto" }}>
+                <div className="panel-title" style={{ marginBottom: 8 }}>
+                  Subtitles / CC
+                </div>
+                <div className="row-list">
+                  <button
+                    className={`chapter-row ${selectedSubtitle === null ? "active" : ""}`}
+                    onClick={() => handleSubtitleSwitch(null)}
+                  >
+                    <span>Off</span>
+                  </button>
+                  {subtitles.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "#a1a1aa", padding: "6px 8px" }}>
+                      No captions available for this video.
+                    </div>
+                  ) : (
+                    subtitles.map((sub) => (
+                      <button
+                        key={`${sub.languageCode}-${sub.displayName}`}
+                        className={`chapter-row ${
+                          selectedSubtitle?.url === sub.url ? "active" : ""
+                        }`}
+                        onClick={() => handleSubtitleSwitch(sub)}
+                      >
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {sub.displayName}
+                        </span>
+                        {sub.isAutoGenerated && (
+                          <span className="mono" style={{ fontSize: 10.5, color: "#a1a1aa", flexShrink: 0 }}>
+                            Auto
+                          </span>
+                        )}
+                      </button>
+                    ))
+                  )}
                 </div>
               </div>
             )}
@@ -990,7 +1260,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   currentTime={currentTime}
                   duration={duration}
                   bufferedTime={bufferedTime}
-                  chapters={resolved?.chapters ?? []}
+                  chapters={chapters}
                   onSeek={seekTo}
                 />
 
@@ -1038,6 +1308,33 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     >
                       <Gauge size={14} />
                       {speed.toFixed(2)}x
+                    </button>
+
+                    {audioTracks.length > 1 && (
+                      <button
+                        className={`ctrl-btn ${popover === "audio" ? "active" : ""}`}
+                        onClick={() => setPopover((p) => (p === "audio" ? "none" : "audio"))}
+                        title="Audio Language"
+                      >
+                        <Languages size={14} />
+                        <span style={{ maxWidth: 68, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {selectedAudioTrack?.languageCode?.split("-")[0]?.toUpperCase() ||
+                            selectedAudioTrack?.label ||
+                            "Audio"}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      className={`ctrl-btn ${
+                        selectedSubtitle !== null || popover === "subtitles" ? "active" : ""
+                      }`}
+                      onClick={() =>
+                        setPopover((p) => (p === "subtitles" ? "none" : "subtitles"))
+                      }
+                      title="Subtitles / Captions (C)"
+                    >
+                      <Subtitles size={15} />
                     </button>
 
                     <button
@@ -1097,7 +1394,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   className={`drawer-tab ${drawerTab === "chapters" ? "active" : ""}`}
                   onClick={() => setDrawerTab("chapters")}
                 >
-                  Chapters ({resolved?.chapters.length ?? 0})
+                  Chapters ({chapters.length})
                 </button>
                 <button
                   className={`drawer-tab ${drawerTab === "queue" ? "active" : ""}`}
@@ -1116,12 +1413,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               <div className="drawer-body">
                 {drawerTab === "chapters" && (
                   <>
-                    {!resolved?.chapters.length ? (
+                    {!chapters.length ? (
                       <div style={{ fontSize: 12.5, color: "var(--text-muted)", padding: 12 }}>
                         No chapters found for this video.
                       </div>
                     ) : (
-                      resolved.chapters.map((ch, idx) => {
+                      chapters.map((ch, idx) => {
                         const active =
                           currentTime >= ch.startSeconds && currentTime < ch.endSeconds;
                         return (
@@ -1201,7 +1498,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         userSelect: "text",
                       }}
                     >
-                      {resolved?.description || "No description available."}
+                      {resolved?.description ? (
+                        <DescriptionWithTimestamps
+                          text={resolved.description}
+                          durationSec={duration}
+                          onSeek={(sec) => {
+                            seekTo(sec);
+                            flashHud(formatPlayerTime(sec));
+                          }}
+                        />
+                      ) : (
+                        "No description available."
+                      )}
                     </div>
                   </div>
                 )}

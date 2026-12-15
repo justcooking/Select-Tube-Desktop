@@ -69,8 +69,24 @@ pub struct AudioTrack {
     pub mime_type: String,
     pub codecs: String,
     pub bitrate: u64,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub language_code: Option<String>,
+    #[serde(default)]
+    pub is_original: bool,
     pub init_range: Option<ByteRange>,
     pub index_range: Option<ByteRange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleTrack {
+    pub language_code: String,
+    pub display_name: String,
+    pub url: String,
+    #[serde(default)]
+    pub is_auto_generated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,7 +121,10 @@ pub struct ResolvedVideoStream {
     pub description: Option<String>,
     pub chapters: Vec<VideoChapter>,
     pub streams: Vec<StreamOption>,
+    #[serde(default)]
     pub audio_tracks: Vec<AudioTrack>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrack>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -907,6 +926,10 @@ async fn resolve_video_stream_yt_dlp(
             .and_then(|x| x.as_f64())
             .map(|kbps| (kbps * 1000.0).round() as u64)
             .unwrap_or(128_000);
+        let lang = f
+            .get("language")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
         let is_m4a = ext == "m4a";
         let track = AudioTrack {
             id: format_id,
@@ -918,6 +941,9 @@ async fn resolve_video_stream_yt_dlp(
             },
             codecs: acodec.to_string(),
             bitrate,
+            label: lang.clone().or_else(|| Some("Default".to_string())),
+            language_code: lang,
+            is_original: true,
             init_range: None,
             index_range: None,
         };
@@ -1067,5 +1093,6 @@ async fn resolve_video_stream_yt_dlp(
         chapters,
         streams,
         audio_tracks,
+        subtitles: Vec::new(),
     })
 }

@@ -46,11 +46,12 @@ export function isDashAudioTrack(a: AudioTrack): boolean {
 export interface BuiltDashManifest {
   xml: string;
   videoStreamIds: Set<string>;
+  audioTrackIds: Set<string>;
 }
 
 /**
  * Builds an in-memory MPEG-DASH MPD manifest pairing all MSE-compatible
- * adaptive video streams with the best DASH audio track(s).
+ * adaptive video streams with each distinct audio language/track.
  */
 export function buildDashManifest(resolved: ResolvedVideoStream): BuiltDashManifest | null {
   if (!resolved.durationSeconds || resolved.durationSeconds <= 0) {
@@ -75,21 +76,12 @@ export function buildDashManifest(resolved: ResolvedVideoStream): BuiltDashManif
     return null;
   }
 
-  // Group video representations by container mimeType (video/mp4, video/webm)
   const videoByMime = new Map<string, StreamOption[]>();
   for (const vs of videoCandidates) {
     const mime = vs.mimeType!;
     const list = videoByMime.get(mime) ?? [];
     list.push(vs);
     videoByMime.set(mime, list);
-  }
-
-  // Use the top audio track per container mimeType (preferring M4A first)
-  const audioByMime = new Map<string, AudioTrack[]>();
-  for (const at of audioCandidates) {
-    const list = audioByMime.get(at.mimeType) ?? [];
-    list.push(at);
-    audioByMime.set(at.mimeType, list);
   }
 
   const durationSec = Math.max(1, resolved.durationSeconds).toFixed(3);
@@ -128,29 +120,31 @@ export function buildDashManifest(resolved: ResolvedVideoStream): BuiltDashManif
     lines.push(`    </AdaptationSet>`);
   }
 
-  for (const [mime, tracks] of audioByMime.entries()) {
+  // Place each distinct audio language track in its own AdaptationSet so Shaka
+  // exposes every (video, audio) variant cleanly for instant language switching.
+  for (const a of audioCandidates) {
+    const langAttr = a.languageCode ? ` lang="${escapeXml(a.languageCode)}"` : "";
+    const labelAttr = a.label ? ` label="${escapeXml(a.label)}"` : "";
+    const bw = a.bitrate > 0 ? a.bitrate : 128000;
     lines.push(
       `    <AdaptationSet id="${setIdx++}" contentType="audio" mimeType="${escapeXml(
-        mime
-      )}" segmentAlignment="true" startWithSAP="1">`
+        a.mimeType
+      )}"${langAttr}${labelAttr} segmentAlignment="true" startWithSAP="1">`
     );
-    for (const a of tracks) {
-      const bw = a.bitrate > 0 ? a.bitrate : 128000;
-      lines.push(
-        `      <Representation id="${escapeXml(a.id)}" codecs="${escapeXml(
-          a.codecs
-        )}" bandwidth="${bw}">`
-      );
-      lines.push(`        <BaseURL>${escapeXml(a.url)}</BaseURL>`);
-      lines.push(
-        `        <SegmentBase indexRange="${a.indexRange!.start}-${a.indexRange!.end}">`
-      );
-      lines.push(
-        `          <Initialization range="${a.initRange!.start}-${a.initRange!.end}" />`
-      );
-      lines.push(`        </SegmentBase>`);
-      lines.push(`      </Representation>`);
-    }
+    lines.push(
+      `      <Representation id="${escapeXml(a.id)}" codecs="${escapeXml(
+        a.codecs
+      )}" bandwidth="${bw}">`
+    );
+    lines.push(`        <BaseURL>${escapeXml(a.url)}</BaseURL>`);
+    lines.push(
+      `        <SegmentBase indexRange="${a.indexRange!.start}-${a.indexRange!.end}">`
+    );
+    lines.push(
+      `          <Initialization range="${a.initRange!.start}-${a.initRange!.end}" />`
+    );
+    lines.push(`        </SegmentBase>`);
+    lines.push(`      </Representation>`);
     lines.push(`    </AdaptationSet>`);
   }
 
@@ -160,5 +154,6 @@ export function buildDashManifest(resolved: ResolvedVideoStream): BuiltDashManif
   return {
     xml: lines.join("\n"),
     videoStreamIds: new Set(videoCandidates.map((s) => s.id)),
+    audioTrackIds: new Set(audioCandidates.map((a) => a.id)),
   };
 }

@@ -59,3 +59,19 @@ export function extractVideoId(input: string): string | null {
   }
   return null;
 }
+
+export function parseTimestampToSeconds(ts: string): number | null {
+  const parts = ts.split(":").map((p) => Number(p));
+  if (parts.some((n) => !Number.isInteger(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    const [m, s] = parts;
+    if (s >= 60) return null;
+    return m * 60 + s;
+  }
+  if (parts.length === 3) {
+    const [h, m, s] = parts;
+    if (m >= 60 || s >= 60) return null;
+    return h * 3600 + m * 60 + s;
+  }
+  return null;
+}

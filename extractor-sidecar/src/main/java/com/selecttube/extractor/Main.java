@@ -22,11 +22,13 @@ import org.schabi.newpipe.extractor.playlist.PlaylistExtractor;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
 import org.schabi.newpipe.extractor.services.youtube.ItagItem;
 import org.schabi.newpipe.extractor.stream.AudioStream;
+import org.schabi.newpipe.extractor.stream.AudioTrackType;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
 import org.schabi.newpipe.extractor.stream.Description;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamSegment;
+import org.schabi.newpipe.extractor.stream.SubtitlesStream;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 
 import java.io.IOException;
@@ -50,30 +52,49 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Local NewPipeExtractor + Chunked Stream/Image Proxy sidecar for SelectTube Desktop.
+ * Local NewPipeExtractor + Chunked Stream/Image/Subtitle Proxy sidecar for SelectTube Desktop.
  */
 public final class Main {
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-    private static final long CHUNK_SIZE = 1024L * 1024L; // 1 MB chunks (matches Android YoutubeChunkedDataSource)
-    private static final long OPEN_RANGE_WINDOW = 2L * 1024L * 1024L; // 2 MB window for open-ended Range requests
+    private static final long CHUNK_SIZE = 1024L * 1024L;
+    private static final long OPEN_RANGE_WINDOW = 2L * 1024L * 1024L;
     private static final Pattern RANGE_HEADER_PATTERN = Pattern.compile("bytes=(\\d+)-(\\d*)");
     private static final Pattern CLEN_QUERY_PATTERN = Pattern.compile("[?&]clen=(\\d+)");
     private static final Pattern RANGE_QUERY_PATTERN = Pattern.compile("([?&])range=[^&]*(&|$)");
     private static final Pattern HEIGHT_PATTERN = Pattern.compile("(\\d{3,4})p");
     private static final Pattern VIDEO_ID_PATTERN = Pattern.compile("(?:v=|/shorts/|youtu\\.be/|/embed/)([A-Za-z0-9_-]{11})");
+    private static final Pattern FMT_QUERY_PATTERN = Pattern.compile("([?&])fmt=[^&]*");
+    private static final Pattern LANG_QUERY_PATTERN = Pattern.compile("[?&]lang=([^&]+)");
+    private static final Pattern NAME_QUERY_PATTERN = Pattern.compile("[?&]name=[^&]*");
+    private static final Pattern TLANG_QUERY_PATTERN = Pattern.compile("([?&])tlang=[^&]*");
+    private static final Pattern CHAPTER_START_PATTERN = Pattern.compile(
+            "^\\s*[-•*]?\\s*(?:\\[|\\()?((\\d{1,2}:)?[0-5]?\\d:[0-5]\\d)(?:\\]|\\))?\\s*[-–—:]?\\s*(.+)$"
+    );
+    private static final Pattern CHAPTER_END_PATTERN = Pattern.compile(
+            "^\\s*(.+?)\\s*[-–—:]?\\s*(?:\\[|\\()?((\\d{1,2}:)?[0-5]?\\d:[0-5]\\d)(?:\\]|\\))?\\s*$"
+    );
 
     private static volatile int serverPort;
 
-    private static final Map<String, CachedImage> IMAGE_CACHE = Collections.synchronizedMap(
+    private static final Map<String, CachedAsset> IMAGE_CACHE = Collections.synchronizedMap(
             new LinkedHashMap<>(256, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, CachedImage> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, CachedAsset> eldest) {
                     return size() > 200;
                 }
             }
     );
 
-    private record CachedImage(String contentType, byte[] bytes) {}
+    private static final Map<String, CachedAsset> SUBTITLE_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedAsset> eldest) {
+                    return size() > 64;
+                }
+            }
+    );
+
+    private record CachedAsset(String contentType, byte[] bytes) {}
 
     public static void main(String[] args) throws Exception {
         int requestedPort = 0;
@@ -96,10 +117,10 @@ public final class Main {
         server.createContext("/playlist", Main::handlePlaylist);
         server.createContext("/proxy/stream", Main::handleProxyStream);
         server.createContext("/proxy/image", Main::handleProxyImage);
+        server.createContext("/proxy/subtitle", Main::handleProxySubtitle);
 
         server.start();
 
-        // Exit cleanly if the parent Tauri process closes stdin or terminates
         Thread watchdog = new Thread(() -> {
             try {
                 while (System.in.read() != -1) {
@@ -331,12 +352,8 @@ public final class Main {
             StreamingService yt = ServiceList.YouTube;
             StreamInfo info = StreamInfo.getInfo(yt, watchUrl);
 
-            // 1. Collect best M4A + best WebM audio tracks
-            Map<String, Object> bestM4a = null;
-            long bestM4aScore = -1;
-            Map<String, Object> bestWebmAudio = null;
-            long bestWebmAudioScore = -1;
-
+            // 1. Collect best audio stream per language/track label (supporting multi-language tracks)
+            Map<String, AudioCandidate> audioByLabel = new LinkedHashMap<>();
             List<AudioStream> audioStreams = info.getAudioStreams();
             if (audioStreams != null) {
                 for (AudioStream a : audioStreams) {
@@ -366,31 +383,49 @@ public final class Main {
                             itag != null ? itag.getIndexStart() : -1,
                             itag != null ? itag.getIndexEnd() : -1
                     );
+
+                    String label = getAudioTrackDisplayName(a);
+                    String langCode = a.getAudioLocale() != null ? a.getAudioLocale().toLanguageTag() : "";
+                    boolean isOriginal = a.getAudioTrackType() == AudioTrackType.ORIGINAL
+                            || label.toLowerCase(Locale.ROOT).contains("original");
+
                     boolean hasDash = initRange != null && indexRange != null;
-                    long score = (hasDash ? 1_000_000_000L : 0L) + bitrate;
+                    // Prefer DASH-ranged > M4A > higher bitrate
+                    long score = (hasDash ? 10_000_000_000L : 0L)
+                            + (isM4a ? 1_000_000_000L : 0L)
+                            + bitrate;
 
-                    Map<String, Object> track = new LinkedHashMap<>();
-                    track.put("id", a.getId() != null && !a.getId().isBlank() ? a.getId() : (isM4a ? "140" : "251"));
-                    track.put("url", toProxyStreamUrl(rawUrl));
-                    track.put("mimeType", isM4a ? "audio/mp4" : "audio/webm");
-                    track.put("codecs", codec);
-                    track.put("bitrate", bitrate);
-                    track.put("initRange", initRange);
-                    track.put("indexRange", indexRange);
-
-                    if (isM4a && score > bestM4aScore) {
-                        bestM4aScore = score;
-                        bestM4a = track;
-                    } else if (isWebm && score > bestWebmAudioScore) {
-                        bestWebmAudioScore = score;
-                        bestWebmAudio = track;
+                    String key = label.toLowerCase(Locale.ROOT);
+                    AudioCandidate prev = audioByLabel.get(key);
+                    if (prev == null || score > prev.score) {
+                        Map<String, Object> track = new LinkedHashMap<>();
+                        track.put("id", ""); // assigned unique ID below
+                        track.put("url", toProxyStreamUrl(rawUrl));
+                        track.put("mimeType", isM4a ? "audio/mp4" : "audio/webm");
+                        track.put("codecs", codec);
+                        track.put("bitrate", bitrate);
+                        track.put("label", label);
+                        track.put("languageCode", langCode.isBlank() ? null : langCode);
+                        track.put("isOriginal", isOriginal);
+                        track.put("initRange", initRange);
+                        track.put("indexRange", indexRange);
+                        audioByLabel.put(key, new AudioCandidate(track, score, isOriginal, label));
                     }
                 }
             }
 
+            List<AudioCandidate> sortedAudio = new ArrayList<>(audioByLabel.values());
+            sortedAudio.sort((a, b) -> {
+                if (a.isOriginal != b.isOriginal) return a.isOriginal ? -1 : 1;
+                return a.label.compareToIgnoreCase(b.label);
+            });
+
             List<Map<String, Object>> audioTracks = new ArrayList<>();
-            if (bestM4a != null) audioTracks.add(bestM4a);
-            if (bestWebmAudio != null) audioTracks.add(bestWebmAudio);
+            for (int i = 0; i < sortedAudio.size(); i++) {
+                Map<String, Object> track = sortedAudio.get(i).track;
+                track.put("id", "audio_" + i);
+                audioTracks.add(track);
+            }
 
             boolean hasDashAudio = audioTracks.stream()
                     .anyMatch(t -> t.get("initRange") != null && t.get("indexRange") != null);
@@ -398,7 +433,6 @@ public final class Main {
 
             // 2. Collect adaptive video-only + muxed streams, best option per height
             TreeMap<Integer, Map<String, Object>> byHeight = new TreeMap<>(Comparator.reverseOrder());
-
             List<VideoStream> muxed = info.getVideoStreams() != null ? info.getVideoStreams() : Collections.emptyList();
             List<VideoStream> videoOnly = info.getVideoOnlyStreams() != null ? info.getVideoOnlyStreams() : Collections.emptyList();
 
@@ -407,27 +441,19 @@ public final class Main {
 
             List<Map<String, Object>> streams = new ArrayList<>(byHeight.values());
             if (streams.isEmpty()) {
-                sendError(ex, 502, "No playable streams returned by NewPipeExtractor");
+                sendError(ex, 502, "No playable streams returned");
                 return;
             }
 
+            // 3. Extract subtitles (WebVTT via local CORS proxy)
+            List<Map<String, Object>> subtitles = extractSubtitles(info.getSubtitles());
+
+            // 4. Description (clean plain text so timestamps can be linkified cleanly)
+            String description = formatDescriptionText(info.getDescription());
+
+            // 5. Chapters (native streamSegments, or parsed from description timestamps as fallback)
             double durationSec = Math.max(0.0, info.getDuration());
-            List<Map<String, Object>> chapters = new ArrayList<>();
-            List<StreamSegment> segs = info.getStreamSegments();
-            if (segs != null) {
-                for (int i = 0; i < segs.size(); i++) {
-                    StreamSegment seg = segs.get(i);
-                    double start = seg.getStartTimeSeconds();
-                    double end = (i + 1 < segs.size())
-                            ? segs.get(i + 1).getStartTimeSeconds()
-                            : durationSec;
-                    Map<String, Object> ch = new LinkedHashMap<>();
-                    ch.put("title", seg.getTitle() != null ? seg.getTitle() : "Chapter");
-                    ch.put("startSeconds", start);
-                    ch.put("endSeconds", Math.max(start, end));
-                    chapters.add(ch);
-                }
-            }
+            List<Map<String, Object>> chapters = extractChapters(info.getStreamSegments(), description, durationSec);
 
             String thumb = pickBestImageUrl(info.getThumbnails());
             if (thumb == null) {
@@ -438,12 +464,6 @@ public final class Main {
             DateWrapper ud = info.getUploadDate();
             if (ud != null && ud.offsetDateTime() != null) {
                 uploadDate = ud.offsetDateTime().toLocalDate().toString();
-            }
-
-            String description = null;
-            Description desc = info.getDescription();
-            if (desc != null && desc.content() != null && !desc.content().isBlank()) {
-                description = desc.content();
             }
 
             String channelId = extractChannelIdFromUrl(info.getUploaderUrl());
@@ -461,11 +481,222 @@ public final class Main {
             out.put("chapters", chapters);
             out.put("streams", streams);
             out.put("audioTracks", audioTracks);
+            out.put("subtitles", subtitles);
 
             sendJson(ex, 200, out);
         } catch (Exception e) {
             sendError(ex, 500, safeMessage(e));
         }
+    }
+
+    private record AudioCandidate(Map<String, Object> track, long score, boolean isOriginal, String label) {}
+
+    private static String getAudioTrackDisplayName(AudioStream stream) {
+        String trackName = stream.getAudioTrackName();
+        if (trackName != null && !trackName.isBlank()) {
+            return trackName.trim();
+        }
+        Locale loc = stream.getAudioLocale();
+        if (loc != null) {
+            String localeName = loc.getDisplayName(Locale.ENGLISH);
+            if (localeName != null && !localeName.isBlank()) {
+                return localeName.trim();
+            }
+        }
+        return "Default";
+    }
+
+    private static List<Map<String, Object>> extractSubtitles(List<SubtitlesStream> rawList) {
+        if (rawList == null || rawList.isEmpty()) return Collections.emptyList();
+
+        Map<String, Map<String, Object>> byName = new LinkedHashMap<>();
+        for (SubtitlesStream sub : rawList) {
+            if (sub == null || !sub.isUrl()) continue;
+            String rawUrl = sub.getContent();
+            if (rawUrl == null || rawUrl.isBlank()) continue;
+
+            String vttUrl;
+            if (FMT_QUERY_PATTERN.matcher(rawUrl).find()) {
+                vttUrl = FMT_QUERY_PATTERN.matcher(rawUrl).replaceAll("$1fmt=vtt");
+            } else if (rawUrl.contains("?")) {
+                vttUrl = rawUrl + "&fmt=vtt";
+            } else {
+                vttUrl = rawUrl + "?fmt=vtt";
+            }
+
+            String langCode = sub.getLanguageTag();
+            if (langCode == null || langCode.isBlank()) {
+                langCode = sub.getLocale() != null ? sub.getLocale().getLanguage() : "";
+            }
+
+            if (langCode != null && !langCode.isBlank()) {
+                Matcher langMatch = LANG_QUERY_PATTERN.matcher(vttUrl);
+                if (langMatch.find()) {
+                    String urlLang = langMatch.group(1);
+                    if (urlLang != null && !urlLang.equalsIgnoreCase(langCode)) {
+                        vttUrl = NAME_QUERY_PATTERN.matcher(vttUrl).replaceAll("");
+                        String targetCode = (sub.getLocale() != null && !sub.getLocale().getLanguage().isBlank())
+                                ? sub.getLocale().getLanguage()
+                                : langCode.split("[-_]")[0];
+                        if (TLANG_QUERY_PATTERN.matcher(vttUrl).find()) {
+                            vttUrl = TLANG_QUERY_PATTERN.matcher(vttUrl).replaceAll("$1tlang=" + targetCode);
+                        } else {
+                            vttUrl = vttUrl + "&tlang=" + targetCode;
+                        }
+                    }
+                }
+            }
+
+            String displayName = sub.getDisplayLanguageName();
+            if (displayName == null || displayName.isBlank()) {
+                displayName = sub.getLocale() != null
+                        ? sub.getLocale().getDisplayName(Locale.ENGLISH)
+                        : "Unknown";
+            }
+            if (displayName == null || displayName.isBlank()) {
+                displayName = "Unknown";
+            }
+
+            boolean isAuto = sub.isAutoGenerated();
+            String key = displayName.toLowerCase(Locale.ROOT);
+            Map<String, Object> existing = byName.get(key);
+            // Prefer manual captions over auto-generated if same language exists
+            if (existing != null && !Boolean.TRUE.equals(existing.get("isAutoGenerated"))) {
+                continue;
+            }
+
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("languageCode", langCode != null ? langCode : "");
+            entry.put("displayName", displayName);
+            entry.put("url", toProxySubtitleUrl(vttUrl));
+            entry.put("isAutoGenerated", isAuto);
+            byName.put(key, entry);
+        }
+
+        List<Map<String, Object>> out = new ArrayList<>(byName.values());
+        out.sort((a, b) -> {
+            boolean aAuto = Boolean.TRUE.equals(a.get("isAutoGenerated"));
+            boolean bAuto = Boolean.TRUE.equals(b.get("isAutoGenerated"));
+            if (aAuto != bAuto) return aAuto ? 1 : -1;
+            return ((String) a.get("displayName")).compareToIgnoreCase((String) b.get("displayName"));
+        });
+        return out;
+    }
+
+    private static String formatDescriptionText(Description desc) {
+        if (desc == null || desc.content() == null || desc.content().isBlank()) return null;
+        String text = desc.content();
+        if (desc.type() == Description.HTML) {
+            text = text
+                    .replaceAll("(?i)<br\\s*/?>", "\n")
+                    .replaceAll("(?i)</p>", "\n\n")
+                    .replaceAll("<[^>]+>", "")
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&#39;", "'")
+                    .replace("&nbsp;", " ");
+        }
+        return text.trim();
+    }
+
+    private static List<Map<String, Object>> extractChapters(
+            List<StreamSegment> segs,
+            String descriptionText,
+            double durationSec
+    ) {
+        List<Map<String, Object>> chapters = new ArrayList<>();
+        if (segs != null && !segs.isEmpty()) {
+            for (int i = 0; i < segs.size(); i++) {
+                StreamSegment seg = segs.get(i);
+                String title = seg.getTitle();
+                if (title == null || title.isBlank()) title = "Chapter";
+                double start = Math.max(0.0, seg.getStartTimeSeconds());
+                double end = (i + 1 < segs.size())
+                        ? segs.get(i + 1).getStartTimeSeconds()
+                        : durationSec;
+                Map<String, Object> ch = new LinkedHashMap<>();
+                ch.put("title", title.trim());
+                ch.put("startSeconds", start);
+                ch.put("endSeconds", Math.max(start, end));
+                chapters.add(ch);
+            }
+            return chapters;
+        }
+
+        if (descriptionText == null || descriptionText.isBlank()) {
+            return chapters;
+        }
+
+        // Fallback: parse timestamp lines from description (same logic as Android StreamResolver)
+        Map<Long, String> parsed = new TreeMap<>();
+        for (String line : descriptionText.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+
+            Matcher startM = CHAPTER_START_PATTERN.matcher(trimmed);
+            if (startM.matches()) {
+                Long sec = parseTimestampToSeconds(startM.group(1));
+                String title = cleanChapterTitle(startM.group(3));
+                if (sec != null && !title.isEmpty() && (durationSec <= 0 || sec < durationSec)) {
+                    parsed.putIfAbsent(sec, title);
+                    continue;
+                }
+            }
+
+            Matcher endM = CHAPTER_END_PATTERN.matcher(trimmed);
+            if (endM.matches()) {
+                String title = cleanChapterTitle(endM.group(1));
+                Long sec = parseTimestampToSeconds(endM.group(2));
+                if (sec != null && !title.isEmpty() && (durationSec <= 0 || sec < durationSec)) {
+                    parsed.putIfAbsent(sec, title);
+                }
+            }
+        }
+
+        if (parsed.size() < 2) {
+            return chapters;
+        }
+
+        List<Map.Entry<Long, String>> entries = new ArrayList<>(parsed.entrySet());
+        for (int i = 0; i < entries.size(); i++) {
+            double start = entries.get(i).getKey();
+            double end = (i + 1 < entries.size())
+                    ? entries.get(i + 1).getKey()
+                    : durationSec;
+            Map<String, Object> ch = new LinkedHashMap<>();
+            ch.put("title", entries.get(i).getValue());
+            ch.put("startSeconds", start);
+            ch.put("endSeconds", Math.max(start, end));
+            chapters.add(ch);
+        }
+        return chapters;
+    }
+
+    private static String cleanChapterTitle(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        while (t.startsWith("-") || t.startsWith("–") || t.startsWith("—") || t.startsWith(":")) {
+            t = t.substring(1).trim();
+        }
+        return t;
+    }
+
+    private static Long parseTimestampToSeconds(String ts) {
+        if (ts == null) return null;
+        String[] parts = ts.split(":");
+        try {
+            if (parts.length == 2) {
+                return Long.parseLong(parts[0]) * 60L + Long.parseLong(parts[1]);
+            } else if (parts.length == 3) {
+                return Long.parseLong(parts[0]) * 3600L
+                        + Long.parseLong(parts[1]) * 60L
+                        + Long.parseLong(parts[2]);
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        return null;
     }
 
     private static void addVideoStreams(
@@ -623,7 +854,6 @@ public final class Main {
             return;
         }
 
-        // Fast chunked path for googlevideo.com streams with known clen (eliminates YouTube throttling)
         if (totalLen > 0 && rawUrl.contains("googlevideo.com")) {
             long start = 0;
             long end = totalLen - 1;
@@ -637,7 +867,6 @@ public final class Main {
                     if (endStr != null && !endStr.isEmpty()) {
                         end = Math.min(Long.parseLong(endStr), totalLen - 1);
                     } else {
-                        // Cap open-ended <video> Range: bytes=start- to a fast 2 MB window
                         end = Math.min(start + OPEN_RANGE_WINDOW - 1, totalLen - 1);
                     }
                     isPartial = true;
@@ -654,7 +883,6 @@ public final class Main {
             long contentLen = end - start + 1;
             OkHttpClient client = DownloaderImpl.getInstance().getClient();
 
-            // Probe/fetch first chunk BEFORE sending response headers so upstream 403/404 propagates cleanly
             long firstChunkEnd = Math.min(start + CHUNK_SIZE - 1, end);
             String firstChunkUrl = buildChunkUrl(rawUrl, start, firstChunkEnd);
             okhttp3.Request firstReq = new okhttp3.Request.Builder()
@@ -702,14 +930,13 @@ public final class Main {
                     }
                 }
             } catch (IOException clientClosed) {
-                // Client aborted range request (normal during seeking)
+                // Client aborted range request during seeking
             } finally {
                 ex.close();
             }
             return;
         }
 
-        // Generic pass-through proxy (if clen is absent)
         okhttp3.Request.Builder reqBuilder = new okhttp3.Request.Builder()
                 .url(rawUrl)
                 .header("User-Agent", DownloaderImpl.USER_AGENT);
@@ -736,7 +963,7 @@ public final class Main {
         }
     }
 
-    // ── /proxy/image?url=... (No-Referer cached avatar/thumbnail proxy) ──────
+    // ── /proxy/image?url=... ─────────────────────────────────────────────────
 
     private static void handleProxyImage(HttpExchange ex) throws IOException {
         if (handleCorsPreflight(ex)) return;
@@ -752,7 +979,7 @@ public final class Main {
             return;
         }
 
-        CachedImage cached = IMAGE_CACHE.get(normalized);
+        CachedAsset cached = IMAGE_CACHE.get(normalized);
         if (cached == null) {
             okhttp3.Request req = new okhttp3.Request.Builder()
                     .url(normalized)
@@ -766,7 +993,7 @@ public final class Main {
                 String ct = resp.header("Content-Type");
                 if (ct == null || ct.isBlank()) ct = "image/jpeg";
                 byte[] bytes = resp.body().bytes();
-                cached = new CachedImage(ct, bytes);
+                cached = new CachedAsset(ct, bytes);
                 IMAGE_CACHE.put(normalized, cached);
             }
         }
@@ -774,6 +1001,49 @@ public final class Main {
         addCorsHeaders(ex.getResponseHeaders());
         ex.getResponseHeaders().set("Content-Type", cached.contentType());
         ex.getResponseHeaders().set("Cache-Control", "public, max-age=86400");
+        ex.sendResponseHeaders(200, cached.bytes().length);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(cached.bytes());
+        } finally {
+            ex.close();
+        }
+    }
+
+    // ── /proxy/subtitle?url=... (WebVTT proxy with CORS) ─────────────────────
+
+    private static void handleProxySubtitle(HttpExchange ex) throws IOException {
+        if (handleCorsPreflight(ex)) return;
+
+        String rawUrl = getQueryParam(ex.getRequestURI(), "url");
+        if (rawUrl == null || rawUrl.isBlank()) {
+            sendError(ex, 400, "Missing url parameter");
+            return;
+        }
+        if (!isAllowedSubtitleHost(rawUrl)) {
+            sendError(ex, 403, "Disallowed subtitle host");
+            return;
+        }
+
+        CachedAsset cached = SUBTITLE_CACHE.get(rawUrl);
+        if (cached == null) {
+            okhttp3.Request req = new okhttp3.Request.Builder()
+                    .url(rawUrl)
+                    .header("User-Agent", DownloaderImpl.USER_AGENT)
+                    .build();
+            try (okhttp3.Response resp = DownloaderImpl.getInstance().getClient().newCall(req).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) {
+                    sendError(ex, resp.code(), "Subtitle fetch failed");
+                    return;
+                }
+                byte[] bytes = resp.body().bytes();
+                cached = new CachedAsset("text/vtt; charset=utf-8", bytes);
+                SUBTITLE_CACHE.put(rawUrl, cached);
+            }
+        }
+
+        addCorsHeaders(ex.getResponseHeaders());
+        ex.getResponseHeaders().set("Content-Type", cached.contentType());
+        ex.getResponseHeaders().set("Cache-Control", "public, max-age=3600");
         ex.sendResponseHeaders(200, cached.bytes().length);
         try (OutputStream out = ex.getResponseBody()) {
             out.write(cached.bytes());
@@ -834,6 +1104,11 @@ public final class Main {
 
     private static String toProxyStreamUrl(String rawUrl) {
         return "http://127.0.0.1:" + serverPort + "/proxy/stream?url="
+                + URLEncoder.encode(rawUrl, StandardCharsets.UTF_8);
+    }
+
+    private static String toProxySubtitleUrl(String rawUrl) {
+        return "http://127.0.0.1:" + serverPort + "/proxy/subtitle?url="
                 + URLEncoder.encode(rawUrl, StandardCharsets.UTF_8);
     }
 
@@ -983,6 +1258,18 @@ public final class Main {
                     || h.endsWith("googleusercontent.com")
                     || h.endsWith("ggpht.com")
                     || h.endsWith("ytimg.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isAllowedSubtitleHost(String url) {
+        try {
+            URI u = URI.create(url);
+            String host = u.getHost();
+            if (host == null) return false;
+            String h = host.toLowerCase(Locale.ROOT);
+            return h.endsWith("youtube.com") || h.endsWith("video.google.com") || h.endsWith("googlevideo.com");
         } catch (Exception e) {
             return false;
         }
