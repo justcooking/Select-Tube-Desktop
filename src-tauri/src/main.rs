@@ -1,0 +1,331 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod db;
+mod security;
+mod youtube;
+
+use db::{
+    AppSettings, BackupBundle, Channel, LocalPlaylist, LocalPlaylistVideo, WatchHistoryItem,
+    YouTubePlaylist,
+};
+use rusqlite::Connection;
+use std::sync::Mutex;
+use tauri::{LogicalSize, Manager, Size, State, WebviewWindow};
+use youtube::{ResolvedChannel, ResolvedPlaylist, ResolvedVideoStream, VideoFeedItem, YtDlpStatus};
+
+struct AppState {
+    db: Mutex<Connection>,
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    Ok(db::load_settings(&conn))
+}
+
+#[tauri::command]
+fn update_setting(state: State<'_, AppState>, key: String, value: String) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::set_setting(&conn, &key, &value)?;
+    Ok(db::load_settings(&conn))
+}
+
+#[tauri::command]
+fn set_lock_password(
+    state: State<'_, AppState>,
+    current_password: Option<String>,
+    new_password: Option<String>,
+) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    if let Some(existing_hash) = db::get_password_hash(&conn) {
+        let provided = current_password.unwrap_or_default();
+        if !security::verify_password(&provided, &existing_hash) {
+            return Err("Current password is incorrect.".to_string());
+        }
+    }
+
+    match new_password {
+        Some(pw) if !pw.is_empty() => {
+            let hashed = security::hash_password(&pw)?;
+            db::set_setting(&conn, "password_hash", &hashed)?;
+        }
+        _ => {
+            db::delete_setting(&conn, "password_hash")?;
+        }
+    }
+
+    Ok(db::load_settings(&conn))
+}
+
+#[tauri::command]
+fn verify_lock_password(state: State<'_, AppState>, password: String) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    match db::get_password_hash(&conn) {
+        Some(hash) => Ok(security::verify_password(&password, &hash)),
+        None => Ok(true),
+    }
+}
+
+#[tauri::command]
+fn list_channels(state: State<'_, AppState>) -> Result<Vec<Channel>, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::list_channels(&conn)
+}
+
+#[tauri::command]
+fn add_channel(
+    state: State<'_, AppState>,
+    channel_id: String,
+    name: String,
+    handle: Option<String>,
+    thumbnail_url: Option<String>,
+    immediate: Option<bool>,
+) -> Result<Channel, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::add_channel(
+        &conn,
+        &channel_id,
+        &name,
+        handle,
+        thumbnail_url,
+        immediate.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+fn remove_channel(state: State<'_, AppState>, channel_id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::remove_channel(&conn, &channel_id)
+}
+
+#[tauri::command]
+fn list_youtube_playlists(state: State<'_, AppState>) -> Result<Vec<YouTubePlaylist>, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::list_youtube_playlists(&conn)
+}
+
+#[tauri::command]
+fn add_youtube_playlist(
+    state: State<'_, AppState>,
+    playlist: YouTubePlaylist,
+) -> Result<YouTubePlaylist, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::add_youtube_playlist(&conn, &playlist)
+}
+
+#[tauri::command]
+fn remove_youtube_playlist(state: State<'_, AppState>, playlist_id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::remove_youtube_playlist(&conn, &playlist_id)
+}
+
+#[tauri::command]
+fn list_local_playlists(state: State<'_, AppState>) -> Result<Vec<LocalPlaylist>, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::list_local_playlists(&conn)
+}
+
+#[tauri::command]
+fn create_local_playlist(state: State<'_, AppState>, name: String) -> Result<LocalPlaylist, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::create_local_playlist(&conn, &name)
+}
+
+#[tauri::command]
+fn delete_local_playlist(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::delete_local_playlist(&conn, &id)
+}
+
+#[tauri::command]
+fn add_video_to_local_playlist(
+    state: State<'_, AppState>,
+    item: LocalPlaylistVideo,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::add_video_to_local_playlist(&conn, &item)
+}
+
+#[tauri::command]
+fn remove_video_from_local_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    video_id: String,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::remove_video_from_local_playlist(&conn, &playlist_id, &video_id)
+}
+
+#[tauri::command]
+fn list_local_playlist_videos(
+    state: State<'_, AppState>,
+    playlist_id: String,
+) -> Result<Vec<LocalPlaylistVideo>, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::list_local_playlist_videos(&conn, &playlist_id)
+}
+
+#[tauri::command]
+fn upsert_watch_history(
+    state: State<'_, AppState>,
+    item: WatchHistoryItem,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::upsert_watch_history(&conn, &item)
+}
+
+#[tauri::command]
+fn list_watch_history(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+) -> Result<Vec<WatchHistoryItem>, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::list_watch_history(&conn, limit.unwrap_or(100))
+}
+
+#[tauri::command]
+fn clear_watch_history(state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::clear_watch_history(&conn)
+}
+
+#[tauri::command]
+fn export_backup(state: State<'_, AppState>) -> Result<BackupBundle, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::export_backup(&conn)
+}
+
+#[tauri::command]
+fn import_backup(state: State<'_, AppState>, bundle: BackupBundle) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::import_backup(&conn, &bundle)
+}
+
+#[tauri::command]
+async fn check_yt_dlp() -> Result<YtDlpStatus, String> {
+    Ok(youtube::check_yt_dlp().await)
+}
+
+#[tauri::command]
+async fn resolve_channel(input: String) -> Result<ResolvedChannel, String> {
+    youtube::resolve_channel_input(&input).await
+}
+
+#[tauri::command]
+async fn search_channels(query: String) -> Result<Vec<ResolvedChannel>, String> {
+    youtube::search_channels(&query).await
+}
+
+#[tauri::command]
+async fn resolve_playlist(input: String) -> Result<ResolvedPlaylist, String> {
+    youtube::resolve_playlist(&input).await
+}
+
+#[tauri::command]
+async fn resolve_video_stream(video_id: String) -> Result<ResolvedVideoStream, String> {
+    youtube::resolve_video_stream(&video_id).await
+}
+
+#[tauri::command]
+async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem>, String> {
+    let (active_channels, hide_shorts) = {
+        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let settings = db::load_settings(&conn);
+        let now = db::now_ms();
+        let channels = db::list_channels(&conn)?
+            .into_iter()
+            .filter(|c| c.activates_at <= now)
+            .collect::<Vec<_>>();
+        (channels, settings.hide_shorts)
+    };
+
+    let mut handles = Vec::new();
+    for ch in active_channels {
+        let cid = ch.channel_id.clone();
+        let name = ch.name.clone();
+        handles.push(tokio::spawn(async move {
+            youtube::fetch_channel_rss(&cid, &name, hide_shorts).await
+        }));
+    }
+
+    let mut all_videos = Vec::new();
+    for h in handles {
+        if let Ok(Ok(mut items)) = h.await {
+            all_videos.append(&mut items);
+        }
+    }
+
+    // Sort newest first by ISO-8601 published_at timestamp
+    all_videos.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    Ok(all_videos)
+}
+
+#[tauri::command]
+fn set_pip_mode(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    if enabled {
+        window
+            .set_min_size(Some(Size::Logical(LogicalSize::new(360.0, 202.0))))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_size(Size::Logical(LogicalSize::new(448.0, 252.0)))
+            .map_err(|e| e.to_string())?;
+        window.set_always_on_top(true).map_err(|e| e.to_string())?;
+    } else {
+        window.set_always_on_top(false).map_err(|e| e.to_string())?;
+        window
+            .set_min_size(Some(Size::Logical(LogicalSize::new(900.0, 600.0))))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_size(Size::Logical(LogicalSize::new(1280.0, 820.0)))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("Could not resolve app data directory");
+            let db_path = data_dir.join("selecttube.db");
+            let conn = db::init_db(&db_path).expect("Failed to initialize SQLite database");
+            app.manage(AppState {
+                db: Mutex::new(conn),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            update_setting,
+            set_lock_password,
+            verify_lock_password,
+            list_channels,
+            add_channel,
+            remove_channel,
+            list_youtube_playlists,
+            add_youtube_playlist,
+            remove_youtube_playlist,
+            list_local_playlists,
+            create_local_playlist,
+            delete_local_playlist,
+            add_video_to_local_playlist,
+            remove_video_from_local_playlist,
+            list_local_playlist_videos,
+            upsert_watch_history,
+            list_watch_history,
+            clear_watch_history,
+            export_backup,
+            import_backup,
+            check_yt_dlp,
+            resolve_channel,
+            search_channels,
+            resolve_playlist,
+            resolve_video_stream,
+            fetch_all_feeds,
+            set_pip_mode
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running SelectTube Desktop");
+}
