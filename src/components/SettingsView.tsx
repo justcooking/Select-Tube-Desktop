@@ -216,12 +216,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       <div className="panel">
-        <div className="panel-title">Stream Engine (yt-dlp) & Backup</div>
+        <div className="panel-title">Stream Engine & Backup</div>
         <div className="row-list">
           <div className="list-row">
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 500 }}>
-                yt-dlp Status:{" "}
+                yt-dlp Fallback:{" "}
                 <span className="mono">
                   {ytDlpStatus?.available
                     ? `Ready (${ytDlpStatus.version})`
@@ -245,6 +245,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             >
               <RefreshCw size={13} /> Recheck
             </button>
+          </div>
+
+          <div className="list-row">
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 500 }}>
+                BotGuard PO-Token Sidecar:{" "}
+                <span className="mono">
+                  {ytDlpStatus?.botguardAvailable ? "Active (~300ms loads)" : "Not installed"}
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                {ytDlpStatus?.botguardAvailable
+                  ? `Binary: ${ytDlpStatus.botguardPath}`
+                  : `Drop rustypipe-botguard.exe in ${
+                      ytDlpStatus?.botguardInstallDir ?? "%APPDATA%\\com.selecttube.desktop\\bin"
+                    } (or PATH) and restart for fast native streams.`}
+              </div>
+            </div>
           </div>
 
           <div className="list-row">

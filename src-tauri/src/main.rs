@@ -11,6 +11,7 @@ use db::{
 use rusqlite::Connection;
 use rustypipe::client::RustyPipe;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{LogicalSize, Manager, Size, State, WebviewWindow};
@@ -21,10 +22,16 @@ struct CachedStream {
     expires_at: Instant,
 }
 
+type InflightStreamRx =
+    tokio::sync::watch::Receiver<Option<Result<ResolvedVideoStream, String>>>;
+
 struct AppState {
     db: Mutex<Connection>,
     rp: RustyPipe,
+    botguard_path: Option<PathBuf>,
+    botguard_install_dir: PathBuf,
     stream_cache: tokio::sync::Mutex<HashMap<String, CachedStream>>,
+    inflight_streams: tokio::sync::Mutex<HashMap<String, InflightStreamRx>>,
 }
 
 #[tauri::command]
@@ -215,8 +222,12 @@ fn import_backup(state: State<'_, AppState>, bundle: BackupBundle) -> Result<(),
 }
 
 #[tauri::command]
-async fn check_yt_dlp() -> Result<YtDlpStatus, String> {
-    Ok(youtube::check_yt_dlp().await)
+async fn check_yt_dlp(state: State<'_, AppState>) -> Result<YtDlpStatus, String> {
+    Ok(youtube::check_yt_dlp(
+        state.botguard_path.as_deref(),
+        &state.botguard_install_dir,
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -249,22 +260,66 @@ async fn get_or_resolve_stream(
         }
     }
 
-    let (stream, ttl) = youtube::resolve_video_stream(&state.rp, &vid).await?;
-    let mut cache = state.stream_cache.lock().await;
-    if cache.len() >= 50 {
-        cache.retain(|_, v| v.expires_at > now);
-        if cache.len() >= 50 {
-            cache.clear();
+    // Deduplicate in-flight resolutions so hover-prefetch + click share a single extraction
+    let leader_or_waiter = {
+        let mut inflight = state.inflight_streams.lock().await;
+        if let Some(rx) = inflight.get(&vid) {
+            Err(rx.clone())
+        } else {
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            inflight.insert(vid.clone(), rx);
+            Ok(tx)
         }
-    }
-    cache.insert(
-        vid,
-        CachedStream {
-            stream: stream.clone(),
-            expires_at: Instant::now() + ttl.max(Duration::from_secs(60)),
+    };
+
+    let tx = match leader_or_waiter {
+        Ok(tx) => tx,
+        Err(mut rx) => loop {
+            if let Some(res) = rx.borrow().clone() {
+                return res;
+            }
+            if rx.changed().await.is_err() {
+                let (stream, _) = youtube::resolve_video_stream(
+                    &state.rp,
+                    &vid,
+                    state.botguard_path.is_some(),
+                )
+                .await?;
+                return Ok(stream);
+            }
         },
-    );
-    Ok(stream)
+    };
+
+    let resolved =
+        youtube::resolve_video_stream(&state.rp, &vid, state.botguard_path.is_some()).await;
+
+    let out = match resolved {
+        Ok((stream, ttl)) => {
+            let mut cache = state.stream_cache.lock().await;
+            if cache.len() >= 50 {
+                cache.retain(|_, v| v.expires_at > Instant::now());
+                if cache.len() >= 50 {
+                    cache.clear();
+                }
+            }
+            cache.insert(
+                vid.clone(),
+                CachedStream {
+                    stream: stream.clone(),
+                    expires_at: Instant::now() + ttl.max(Duration::from_secs(60)),
+                },
+            );
+            Ok(stream)
+        }
+        Err(err) => Err(err),
+    };
+
+    {
+        let mut inflight = state.inflight_streams.lock().await;
+        inflight.remove(&vid);
+    }
+    let _ = tx.send(Some(out.clone()));
+    out
 }
 
 #[tauri::command]
@@ -382,15 +437,23 @@ fn main() {
 
             let rp_dir = data_dir.join("rustypipe");
             let _ = std::fs::create_dir_all(&rp_dir);
-            let rp = RustyPipe::builder()
-                .storage_dir(&rp_dir)
-                .build()
-                .unwrap_or_else(|_| RustyPipe::new());
+            let botguard_install_dir = data_dir.join("bin");
+            let _ = std::fs::create_dir_all(&botguard_install_dir);
+            let botguard_path = youtube::find_botguard_binary(&data_dir);
+
+            let mut rp_builder = RustyPipe::builder().storage_dir(&rp_dir);
+            if let Some(ref bg) = botguard_path {
+                rp_builder = rp_builder.botguard_bin(bg.clone().into_os_string());
+            }
+            let rp = rp_builder.build().unwrap_or_else(|_| RustyPipe::new());
 
             app.manage(AppState {
                 db: Mutex::new(conn),
                 rp,
+                botguard_path,
+                botguard_install_dir,
                 stream_cache: tokio::sync::Mutex::new(HashMap::new()),
+                inflight_streams: tokio::sync::Mutex::new(HashMap::new()),
             });
             Ok(())
         })

@@ -23,6 +23,7 @@ import type {
 } from "./types";
 import { bridge, isTauri } from "./lib/bridge";
 import { formatPlayerTime, formatRelativeDate } from "./lib/format";
+import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "./lib/prefetch";
 import { Titlebar } from "./components/Titlebar";
 import { OnboardingView } from "./components/OnboardingView";
 import { ChannelsView } from "./components/ChannelsView";
@@ -110,6 +111,9 @@ export const App: React.FC = () => {
     try {
       const items = await bridge.fetchAllFeeds();
       setFeed(items);
+      // Reload channels so any auto-repaired avatars appear immediately
+      const updatedChannels = await bridge.listChannels();
+      setChannels(updatedChannels);
     } finally {
       setFeedLoading(false);
     }
@@ -141,6 +145,8 @@ export const App: React.FC = () => {
         if (s.onboardingCompleted && chs.length > 0) {
           const items = await bridge.fetchAllFeeds();
           setFeed(items);
+          const repairedChannels = await bridge.listChannels();
+          setChannels(repairedChannels);
         }
       } finally {
         setBooting(false);
@@ -170,6 +176,7 @@ export const App: React.FC = () => {
 
   const handlePlayVideo = useCallback(
     (video: VideoFeedItem, nextQueue?: VideoFeedItem[]) => {
+      cancelScheduledPrefetch();
       const hist = historyMap.get(video.videoId);
       const resumeSec =
         hist && hist.durationMs > 0 && hist.positionMs / hist.durationMs < 0.94
@@ -322,6 +329,12 @@ export const App: React.FC = () => {
                   {ytDlpStatus?.available ? `yt-dlp ${ytDlpStatus.version}` : "yt-dlp missing"}
                 </span>
               </div>
+              {ytDlpStatus?.botguardAvailable && (
+                <div className="status-dot-row">
+                  <span className="status-dot ok" />
+                  <span className="mono">BotGuard ready</span>
+                </div>
+              )}
               {pendingCount > 0 && (
                 <div className="status-dot-row">
                   <Clock size={11} />
@@ -412,6 +425,8 @@ export const App: React.FC = () => {
                           className="video-card"
                           role="button"
                           tabIndex={0}
+                          onMouseEnter={() => scheduleVideoPrefetch(item.videoId)}
+                          onMouseLeave={cancelScheduledPrefetch}
                           onClick={() => handlePlayVideo(item)}
                         >
                           <div className="thumb-wrap">
@@ -532,6 +547,8 @@ export const App: React.FC = () => {
                               textAlign: "left",
                               minWidth: 0,
                             }}
+                            onMouseEnter={() => scheduleVideoPrefetch(h.videoId)}
+                            onMouseLeave={cancelScheduledPrefetch}
                             onClick={() =>
                               handlePlayVideo({
                                 videoId: h.videoId,

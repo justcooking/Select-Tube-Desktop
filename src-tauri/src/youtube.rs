@@ -6,13 +6,27 @@ use rustypipe::model::{
 use rustypipe::param::search_filter::{ItemType, SearchFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 use tokio::process::Command;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn shared_http_client() -> &'static reqwest::Client {
+    HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(BROWSER_USER_AGENT)
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("failed to build shared reqwest client")
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +102,52 @@ pub struct YtDlpStatus {
     pub available: bool,
     pub version: Option<String>,
     pub binary_path: String,
+    pub botguard_available: bool,
+    pub botguard_path: Option<String>,
+    pub botguard_install_dir: String,
+}
+
+/// Locates `rustypipe-botguard` sidecar next to the app executable, inside
+/// `%APPDATA%\com.selecttube.desktop\bin\`, or on the system `PATH`.
+pub fn find_botguard_binary(app_data_dir: &Path) -> Option<PathBuf> {
+    let exe_candidates = [
+        "rustypipe-botguard.exe",
+        "rustypipe-botguard-x86_64-pc-windows-msvc.exe",
+        "rustypipe-botguard-aarch64-pc-windows-msvc.exe",
+        "rustypipe-botguard",
+    ];
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            for name in &exe_candidates {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    let bin_dir = app_data_dir.join("bin");
+    for name in &["rustypipe-botguard.exe", "rustypipe-botguard"] {
+        let candidate = bin_dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in &["rustypipe-botguard.exe", "rustypipe-botguard"] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 fn find_yt_dlp_binary() -> PathBuf {
@@ -116,10 +176,17 @@ fn build_yt_dlp_cmd() -> Command {
     cmd
 }
 
-pub async fn check_yt_dlp() -> YtDlpStatus {
+pub async fn check_yt_dlp(
+    botguard_path: Option<&Path>,
+    botguard_install_dir: &Path,
+) -> YtDlpStatus {
     let bin = find_yt_dlp_binary();
     let mut cmd = build_yt_dlp_cmd();
     cmd.arg("--version");
+
+    let botguard_available = botguard_path.is_some();
+    let botguard_path_str = botguard_path.map(|p| p.to_string_lossy().to_string());
+    let botguard_install_dir_str = botguard_install_dir.to_string_lossy().to_string();
 
     match cmd.output().await {
         Ok(output) if output.status.success() => {
@@ -128,12 +195,18 @@ pub async fn check_yt_dlp() -> YtDlpStatus {
                 available: true,
                 version: Some(version),
                 binary_path: bin.to_string_lossy().to_string(),
+                botguard_available,
+                botguard_path: botguard_path_str,
+                botguard_install_dir: botguard_install_dir_str,
             }
         }
         _ => YtDlpStatus {
             available: false,
             version: None,
             binary_path: bin.to_string_lossy().to_string(),
+            botguard_available,
+            botguard_path: botguard_path_str,
+            botguard_install_dir: botguard_install_dir_str,
         },
     }
 }
@@ -170,12 +243,7 @@ pub async fn fetch_channel_rss(
         "https://www.youtube.com/feeds/videos.xml?channel_id={}",
         channel_id
     );
-    let client = reqwest::Client::builder()
-        .user_agent("SelectTubeDesktop/0.1")
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let xml = client
+    let xml = shared_http_client()
         .get(&url)
         .send()
         .await
@@ -299,13 +367,14 @@ fn extract_rustypipe_avatar(avatars: &[Thumbnail]) -> Option<String> {
 /// Fetches the square channel avatar URL from the channel's YouTube page (`og:image`).
 pub async fn fetch_channel_avatar(channel_id: &str) -> Option<String> {
     let url = format!("https://www.youtube.com/channel/{}", channel_id.trim());
-    let client = reqwest::Client::builder()
-        .user_agent(BROWSER_USER_AGENT)
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
+    let html = shared_http_client()
+        .get(&url)
+        .send()
+        .await
+        .ok()?
+        .text()
+        .await
         .ok()?;
-
-    let html = client.get(&url).send().await.ok()?.text().await.ok()?;
     let marker = "property=\"og:image\" content=\"";
     let start = html.find(marker)? + marker.len();
     let end = html[start..].find('"')? + start;
@@ -761,10 +830,11 @@ async fn resolve_playlist_yt_dlp(input: &str) -> Result<ResolvedPlaylist, String
     })
 }
 
-async fn verify_stream_playable(client: &reqwest::Client, url: &str) -> bool {
-    match client
+async fn verify_stream_playable(url: &str) -> bool {
+    match shared_http_client()
         .get(url)
         .header(reqwest::header::RANGE, "bytes=0-0")
+        .timeout(Duration::from_millis(2500))
         .send()
         .await
     {
@@ -777,33 +847,45 @@ async fn verify_stream_playable(client: &reqwest::Client, url: &str) -> bool {
 }
 
 /// Resolves direct playable video/audio stream URLs + chapters for a video ID.
-/// Uses native Rust InnerTube (`rustypipe`) first, falling back to `yt-dlp` on error
-/// or if the extracted stream URLs fail a 1-byte playability probe (e.g., 403 / PO token).
+/// Uses native Rust InnerTube (`rustypipe`) first (with BotGuard PO tokens when installed),
+/// falling back to `yt-dlp` on timeout, error, or 403 playability probe failure.
 pub async fn resolve_video_stream(
     rp: &RustyPipe,
     video_id: &str,
-) -> Result<(ResolvedVideoStream, std::time::Duration), String> {
-    if let Ok(res) = resolve_video_stream_fast(rp, video_id).await {
+    has_botguard: bool,
+) -> Result<(ResolvedVideoStream, Duration), String> {
+    let fast_timeout = if has_botguard {
+        Duration::from_secs(6)
+    } else {
+        Duration::from_secs(4)
+    };
+    if let Ok(Ok(res)) = tokio::time::timeout(
+        fast_timeout,
+        resolve_video_stream_fast(rp, video_id, has_botguard),
+    )
+    .await
+    {
         return Ok(res);
     }
     let stream = resolve_video_stream_yt_dlp(video_id).await?;
-    Ok((stream, std::time::Duration::from_secs(4 * 3600)))
+    Ok((stream, Duration::from_secs(4 * 3600)))
 }
 
 async fn resolve_video_stream_fast(
     rp: &RustyPipe,
     video_id: &str,
-) -> Result<(ResolvedVideoStream, std::time::Duration), String> {
+    has_botguard: bool,
+) -> Result<(ResolvedVideoStream, Duration), String> {
     let vid = video_id.trim();
+    let clients: &[ClientType] = if has_botguard {
+        &[ClientType::Desktop, ClientType::Tv, ClientType::Ios]
+    } else {
+        &[ClientType::Tv, ClientType::Ios]
+    };
     let q1 = rp.query();
     let q2 = rp.query();
-    let (player_res, details_res) = tokio::join!(
-        q1.player_from_clients(
-            vid,
-            &[ClientType::Tv, ClientType::Ios, ClientType::Desktop]
-        ),
-        q2.video_details(vid)
-    );
+    let (player_res, details_res) =
+        tokio::join!(q1.player_from_clients(vid, clients), q2.video_details(vid));
     let player: VideoPlayer = player_res.map_err(|e| e.to_string())?;
     let details_opt = details_res.ok();
 
@@ -875,22 +957,21 @@ async fn resolve_video_stream_fast(
         return Err("No playable streams from rustypipe".to_string());
     }
 
-    // Verify top video stream (and paired audio stream if split) actually returns 200/206
+    // Verify top video stream (and paired audio stream in parallel if split) returns 200/206
     // so 403 / PO-token-gated streams fall back cleanly to yt-dlp instead of poisoning the cache.
-    let probe_client = reqwest::Client::builder()
-        .user_agent(BROWSER_USER_AGENT)
-        .timeout(std::time::Duration::from_secs(4))
-        .build()
-        .map_err(|e| e.to_string())?;
-
     let probe_target = &streams[0];
-    if !verify_stream_playable(&probe_client, &probe_target.video_url).await {
-        return Err("rustypipe video stream probe failed (non-200/206)".to_string());
-    }
-    if let Some(ref audio_url) = probe_target.audio_url {
-        if !verify_stream_playable(&probe_client, audio_url).await {
-            return Err("rustypipe audio stream probe failed (non-200/206)".to_string());
+    let playable = match &probe_target.audio_url {
+        Some(audio_url) => {
+            let (v_ok, a_ok) = tokio::join!(
+                verify_stream_playable(&probe_target.video_url),
+                verify_stream_playable(audio_url)
+            );
+            v_ok && a_ok
         }
+        None => verify_stream_playable(&probe_target.video_url).await,
+    };
+    if !playable {
+        return Err("rustypipe stream probe failed (non-200/206)".to_string());
     }
 
     let duration_seconds = player.details.duration as f64;
@@ -954,7 +1035,7 @@ async fn resolve_video_stream_fast(
             chapters,
             streams,
         },
-        std::time::Duration::from_secs(ttl_secs),
+        Duration::from_secs(ttl_secs),
     ))
 }
 

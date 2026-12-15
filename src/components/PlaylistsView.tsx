@@ -3,6 +3,7 @@ import { FolderPlus, ListVideo, Loader2, Play, Plus, Trash2 } from "lucide-react
 import type { LocalPlaylist, LocalPlaylistVideo, VideoFeedItem, YouTubePlaylist } from "../types";
 import { bridge } from "../lib/bridge";
 import { formatPlayerTime } from "../lib/format";
+import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
 
 interface PlaylistsViewProps {
   youtubePlaylists: YouTubePlaylist[];
@@ -263,6 +264,8 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                       textAlign: "left",
                       minWidth: 0,
                     }}
+                    onMouseEnter={() => scheduleVideoPrefetch(v.videoId)}
+                    onMouseLeave={cancelScheduledPrefetch}
                     onClick={() => onPlayVideo(v, videos.slice(idx + 1))}
                   >
                     <img
