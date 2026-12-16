@@ -271,6 +271,21 @@ fn find_sidecar_jar(app_data_dir: &Path) -> Option<PathBuf> {
 }
 
 fn find_java_binary() -> Option<PathBuf> {
+    // 1. Prefer bundled slim JRE next to the executable (for zero-dependency Windows installs)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in &["bin/jre/bin", "jre/bin"] {
+                let base = dir.join(rel);
+                for name in &["java.exe", "java"] {
+                    let candidate = base.join(name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(java_home) = std::env::var_os("JAVA_HOME") {
         let base = PathBuf::from(java_home).join("bin");
         for name in &["java.exe", "java"] {

@@ -1,0 +1,74 @@
+name: Release Desktop App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build NewPipeExtractor sidecar JAR
+        run: npm run build:sidecar
+
+      - name: Build bundled slim JRE with jlink
+        shell: pwsh
+        run: |
+          $jreDir = "src-tauri/bin/jre"
+          if (Test-Path $jreDir) { Remove-Item -Recurse -Force $jreDir }
+          $modules = "java.base,java.logging,java.net.http,java.xml,jdk.httpserver,jdk.crypto.ec,jdk.crypto.cryptoki,jdk.charsets"
+          & "$env:JAVA_HOME/bin/jlink.exe" `
+            --add-modules $modules `
+            --strip-debug `
+            --no-man-pages `
+            --no-header-files `
+            --compress=zip-6 `
+            --output $jreDir
+          if ($LASTEXITCODE -ne 0) { throw "jlink failed with exit code $LASTEXITCODE" }
+
+      - name: Build & publish Tauri Windows installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', fromJSON(readFile('package.json')).version) }}
+          releaseName: "SelectTube Desktop ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', fromJSON(readFile('package.json')).version) }}"
+          releaseBody: "Windows desktop installer (includes bundled NewPipeExtractor sidecar & JRE)."
+          releaseDraft: false
+          prerelease: false
