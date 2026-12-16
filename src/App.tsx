@@ -8,11 +8,14 @@ import {
   ListVideo,
   Lock,
   MoreVertical,
+  Play,
   Radio,
   RefreshCw,
+  Search,
   Settings,
   Trash2,
   Tv,
+  X,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -28,6 +31,7 @@ import { formatPlayerTime, formatRelativeDate } from "./lib/format";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "./lib/prefetch";
 import { Titlebar } from "./components/Titlebar";
 import { OnboardingView } from "./components/OnboardingView";
+import { SearchView } from "./components/SearchView";
 import { ChannelsView } from "./components/ChannelsView";
 import { ChannelDetailsView } from "./components/ChannelDetailsView";
 import { PlaylistsView } from "./components/PlaylistsView";
@@ -92,8 +96,12 @@ export const App: React.FC = () => {
     if (!isTauri()) return;
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && (e.key === "r" || e.key === "f"))) {
+      if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "r")) {
         e.preventDefault();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSelectedChannelProfile(null);
+        setTab("search");
       }
     };
     window.addEventListener("contextmenu", onContextMenu);
@@ -354,6 +362,18 @@ export const App: React.FC = () => {
               </button>
 
               <button
+                className={`nav-btn ${tab === "search" ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedChannelProfile(null);
+                  setTab("search");
+                }}
+              >
+                <span className="nav-btn-left">
+                  <Search size={15} /> Search
+                </span>
+              </button>
+
+              <button
                 className={`nav-btn ${tab === "channels" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
@@ -589,6 +609,18 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {tab === "search" && (
+              <SearchView
+                activeChannels={activeChannels}
+                historyMap={historyMap}
+                onPlayVideo={(v) => handlePlayVideo(v, undefined, false)}
+                onAddToQueue={handleAddToQueue}
+                onOpenChannel={openChannelProfile}
+                onOpenVideoMenu={openVideoContextMenu}
+                onGoToChannels={() => setTab("channels")}
+              />
+            )}
+
             {tab === "channels" &&
               (selectedChannelProfile ? (
                 <ChannelDetailsView
@@ -677,6 +709,7 @@ export const App: React.FC = () => {
                     {history.map((h) => {
                       const pct =
                         h.durationMs > 0 ? Math.min(100, (h.positionMs / h.durationMs) * 100) : 0;
+                      const showResumeBadge = h.positionMs > 5000 && pct < 94;
                       const asVideo: VideoFeedItem = {
                         videoId: h.videoId,
                         title: h.title,
@@ -712,8 +745,8 @@ export const App: React.FC = () => {
                             <div
                               style={{
                                 position: "relative",
-                                width: 104,
-                                height: 58,
+                                width: 112,
+                                height: 63,
                                 borderRadius: 6,
                                 overflow: "hidden",
                                 flexShrink: 0,
@@ -724,28 +757,72 @@ export const App: React.FC = () => {
                                 alt={h.title}
                                 style={{ width: "100%", height: "100%", objectFit: "cover" }}
                               />
+                              {h.durationMs > 0 && (
+                                <span
+                                  className="thumb-badge mono"
+                                  style={{ right: 4, bottom: 5, fontSize: 10, padding: "1px 4px" }}
+                                >
+                                  {formatPlayerTime(h.durationMs / 1000)}
+                                </span>
+                              )}
                               <div className="thumb-progress">
                                 <div className="thumb-progress-fill" style={{ width: `${pct}%` }} />
                               </div>
                             </div>
-                            <div style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: 13.5, fontWeight: 500 }}>{h.title}</div>
-                              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                                {h.channelName} ·{" "}
-                                <span className="mono">
-                                  {formatPlayerTime(h.positionMs / 1000)} /{" "}
-                                  {formatPlayerTime(h.durationMs / 1000)}
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div
+                                style={{
+                                  fontSize: 13.5,
+                                  fontWeight: 500,
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                }}
+                              >
+                                {h.title}
+                              </div>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 8,
+                                  flexWrap: "wrap",
+                                  marginTop: 3,
+                                  fontSize: 12,
+                                  color: "var(--text-secondary)",
+                                }}
+                              >
+                                <span>
+                                  {h.channelName}
+                                  {h.watchedAt ? ` · ${formatRelativeDate(new Date(h.watchedAt).toISOString())}` : ""}
                                 </span>
+                                {showResumeBadge && (
+                                  <span className="pending-pill mono" style={{ fontSize: 10.5, padding: "1px 7px" }}>
+                                    <Play size={10} /> Resume {formatPlayerTime(h.positionMs / 1000)}
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </button>
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            title="More options"
-                            onClick={(e) => openVideoContextMenu(asVideo, e)}
-                          >
-                            <MoreVertical size={14} />
-                          </button>
+                          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              title="More options"
+                              onClick={(e) => openVideoContextMenu(asVideo, e)}
+                            >
+                              <MoreVertical size={14} />
+                            </button>
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              title="Remove from history"
+                              onClick={async () => {
+                                await bridge.removeWatchHistoryItem(h.videoId);
+                                await refreshHistory();
+                              }}
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
                         </div>
                       );
                     })}

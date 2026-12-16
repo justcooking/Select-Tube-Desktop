@@ -38,6 +38,7 @@ export interface VideoFeedItem {
   title: string;
   channelName: string;
   channelId: string;
+  uploaderHandle?: string | null;
   thumbnailUrl: string;
   publishedAt: string;
   textualDate?: string | null;
@@ -183,7 +184,7 @@ export interface BackupBundle {
   localPlaylistVideos: LocalPlaylistVideo[];
 }
 
-export type NavTab = "feed" | "channels" | "playlists" | "history" | "settings";
+export type NavTab = "feed" | "search" | "channels" | "playlists" | "history" | "settings";
 
 export interface SleepTimerState {
   mode: "off" | "duration" | "end_of_video";

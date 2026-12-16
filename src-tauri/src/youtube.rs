@@ -1,3 +1,4 @@
+use crate::db::{self, Channel};
 use crate::sidecar::{percent_decode, percent_encode, SidecarManager};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,6 +32,8 @@ pub struct VideoFeedItem {
     pub title: String,
     pub channel_name: String,
     pub channel_id: String,
+    #[serde(default)]
+    pub uploader_handle: Option<String>,
     pub thumbnail_url: String,
     pub published_at: String,
     #[serde(default)]
@@ -347,6 +350,7 @@ pub async fn fetch_channel_rss(
             title,
             channel_name: feed_channel_name.clone(),
             channel_id: channel_id.to_string(),
+            uploader_handle: None,
             thumbnail_url: thumb,
             published_at: published,
             textual_date: None,
@@ -356,6 +360,157 @@ pub async fn fetch_channel_rss(
     }
 
     Ok(items)
+}
+
+/// Fail-closed scoped video search across active allowed channels only.
+/// Matches strictly by canonical channel ID (`UC...`) or exact normalized `@handle`;
+/// display-name collisions are rejected.
+pub async fn search_curated_videos(
+    sidecar: &SidecarManager,
+    query: &str,
+    allowed_channels: &[Channel],
+    target_channel_id: Option<&str>,
+    hide_shorts: bool,
+) -> Result<Vec<VideoFeedItem>, String> {
+    let trimmed_query = query.trim();
+    if trimmed_query.is_empty() || allowed_channels.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let now = db::now_ms();
+    let active_channels: Vec<&Channel> = allowed_channels
+        .iter()
+        .filter(|c| c.activates_at <= now)
+        .filter(|c| {
+            target_channel_id
+                .map(|tid| c.channel_id.eq_ignore_ascii_case(tid))
+                .unwrap_or(true)
+        })
+        .collect();
+
+    if active_channels.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let port = sidecar
+        .wait_port()
+        .await
+        .ok_or_else(|| "Search is unavailable right now.".to_string())?;
+
+    let mut search_queries = Vec::new();
+    for ch in &active_channels {
+        search_queries.push(format!("{} \"{}\"", trimmed_query, ch.name));
+        if let Some(ref handle) = ch.handle {
+            let clean_h = if handle.starts_with('@') {
+                handle.clone()
+            } else {
+                format!("@{}", handle)
+            };
+            search_queries.push(format!("{} {}", trimmed_query, clean_h));
+        } else {
+            search_queries.push(format!("{} {}", trimmed_query, ch.name));
+        }
+    }
+    search_queries.sort();
+    search_queries.dedup();
+
+    let mut handles = Vec::with_capacity(search_queries.len());
+    for sq in search_queries {
+        let url = format!(
+            "http://127.0.0.1:{}/search/videos?q={}",
+            port,
+            percent_encode(&sq)
+        );
+        handles.push(tokio::spawn(async move {
+            let resp = shared_http_client().get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.json::<Vec<VideoFeedItem>>().await.ok()
+        }));
+    }
+
+    let mut seen_ids = HashSet::new();
+    let mut matched = Vec::new();
+
+    for h in handles {
+        let Ok(Some(items)) = h.await else {
+            continue;
+        };
+        for mut item in items {
+            if hide_shorts && item.is_short {
+                continue;
+            }
+            let Some(approved) = active_channels
+                .iter()
+                .find(|ch| matches_channel_strictly(&item, ch))
+            else {
+                continue;
+            };
+            if !seen_ids.insert(item.video_id.clone()) {
+                continue;
+            }
+            item.channel_id = approved.channel_id.clone();
+            if item.channel_name.is_empty() {
+                item.channel_name = approved.name.clone();
+            }
+            matched.push(item);
+        }
+    }
+
+    let lower_q = trimmed_query.to_lowercase();
+    matched.sort_by(|a, b| {
+        let a_hit = a.title.to_lowercase().contains(&lower_q);
+        let b_hit = b.title.to_lowercase().contains(&lower_q);
+        b_hit
+            .cmp(&a_hit)
+            .then_with(|| b.published_at.cmp(&a.published_at))
+    });
+
+    Ok(matched)
+}
+
+fn matches_channel_strictly(item: &VideoFeedItem, approved: &Channel) -> bool {
+    if !item.channel_id.is_empty() && approved.channel_id.starts_with("UC") {
+        if item.channel_id.eq_ignore_ascii_case(&approved.channel_id) {
+            return true;
+        }
+    }
+
+    let item_handle = item
+        .uploader_handle
+        .as_deref()
+        .or_else(|| {
+            if item.channel_id.starts_with('@') {
+                Some(item.channel_id.as_str())
+            } else {
+                None
+            }
+        })
+        .map(|h| h.trim().trim_start_matches('@').to_lowercase())
+        .filter(|h| !h.is_empty());
+
+    let approved_handle = approved
+        .handle
+        .as_deref()
+        .or_else(|| {
+            if approved.channel_id.starts_with('@') {
+                Some(approved.channel_id.as_str())
+            } else {
+                None
+            }
+        })
+        .map(|h| h.trim().trim_start_matches('@').to_lowercase())
+        .filter(|h| !h.is_empty());
+
+    if let (Some(ih), Some(ah)) = (item_handle, approved_handle) {
+        if ih == ah {
+            return true;
+        }
+    }
+
+    // Fail-closed: never match on display name alone
+    false
 }
 
 /// Unwraps any local `/proxy/image?url=...` wrapper and normalizes a channel avatar URL
@@ -812,6 +967,7 @@ async fn resolve_playlist_yt_dlp(trimmed: &str) -> Result<ResolvedPlaylist, Stri
                 title,
                 channel_name: ch_name,
                 channel_id: ch_id,
+                uploader_handle: None,
                 thumbnail_url: thumb,
                 published_at: String::new(),
                 textual_date: None,

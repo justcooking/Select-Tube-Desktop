@@ -221,6 +221,14 @@ export const bridge = {
     return lsRead<WatchHistoryItem[]>("history", []).slice(0, limit);
   },
 
+  async removeWatchHistoryItem(videoId: string): Promise<void> {
+    if (isTauri()) return invoke<void>("remove_watch_history_item", { videoId });
+    const remaining = lsRead<WatchHistoryItem[]>("history", []).filter(
+      (h) => h.videoId !== videoId
+    );
+    lsWrite("history", remaining);
+  },
+
   async clearWatchHistory(): Promise<void> {
     if (isTauri()) return invoke<void>("clear_watch_history");
     lsWrite("history", []);
@@ -291,6 +299,19 @@ export const bridge = {
         thumbnailUrl: null,
       },
     ];
+  },
+
+  async searchCuratedVideos(
+    query: string,
+    targetChannelId?: string | null
+  ): Promise<VideoFeedItem[]> {
+    if (isTauri()) {
+      return invoke<VideoFeedItem[]>("search_curated_videos", {
+        query,
+        targetChannelId: targetChannelId ?? null,
+      });
+    }
+    return [];
   },
 
   async resolvePlaylist(input: string): Promise<ResolvedPlaylist> {

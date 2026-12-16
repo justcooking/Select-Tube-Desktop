@@ -130,6 +130,7 @@ public final class Main {
         server.createContext("/channel", Main::handleChannel);
         server.createContext("/channel/tab", Main::handleChannelTab);
         server.createContext("/search", Main::handleSearch);
+        server.createContext("/search/videos", Main::handleSearchVideos);
         server.createContext("/playlist", Main::handlePlaylist);
         server.createContext("/proxy/stream", Main::handleProxyStream);
         server.createContext("/proxy/image", Main::handleProxyImage);
@@ -307,45 +308,8 @@ public final class Main {
         if (page != null && page.getItems() != null) {
             for (InfoItem item : page.getItems()) {
                 if (item instanceof StreamInfoItem streamItem) {
-                    String vid = extractVideoId(streamItem.getUrl());
-                    if (vid == null || vid.isBlank()) continue;
-
-                    String chName = streamItem.getUploaderName();
-                    if (chName == null || chName.isBlank()) {
-                        chName = fallbackChannelName != null && !fallbackChannelName.isBlank()
-                                ? fallbackChannelName
-                                : "Channel";
-                    }
-                    String chId = extractChannelIdFromUrl(streamItem.getUploaderUrl());
-                    if (chId == null || chId.isBlank()) chId = channelId;
-
-                    String pubAt = "";
-                    DateWrapper ud = streamItem.getUploadDate();
-                    if (ud != null && ud.offsetDateTime() != null) {
-                        pubAt = ud.offsetDateTime().toString();
-                    }
-                    String textualDate = null;
-                    try {
-                        textualDate = streamItem.getTextualUploadDate();
-                    } catch (Throwable ignored) {
-                    }
-                    long dur = streamItem.getDuration();
-                    String thumb = pickBestImageUrl(streamItem.getThumbnails());
-                    if (thumb == null) {
-                        thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
-                    }
-
-                    Map<String, Object> v = new LinkedHashMap<>();
-                    v.put("videoId", vid);
-                    v.put("title", streamItem.getName() != null ? streamItem.getName() : "Untitled");
-                    v.put("channelName", chName);
-                    v.put("channelId", chId);
-                    v.put("thumbnailUrl", thumb);
-                    v.put("publishedAt", pubAt);
-                    v.put("textualDate", textualDate);
-                    v.put("durationSeconds", dur > 0 ? dur : null);
-                    v.put("isShort", streamItem.isShortFormContent());
-                    videos.add(v);
+                    Map<String, Object> v = serializeStreamInfoItem(streamItem, channelId, fallbackChannelName);
+                    if (v != null) videos.add(v);
                 } else if (item instanceof PlaylistInfoItem plItem) {
                     String plUrl = plItem.getUrl() != null ? plItem.getUrl() : "";
                     String plId = extractPlaylistId(plUrl);
@@ -386,6 +350,57 @@ public final class Main {
         return out;
     }
 
+    private static Map<String, Object> serializeStreamInfoItem(
+            StreamInfoItem streamItem,
+            String fallbackChannelId,
+            String fallbackChannelName
+    ) {
+        String vid = extractVideoId(streamItem.getUrl());
+        if (vid == null || vid.isBlank()) return null;
+
+        String chName = streamItem.getUploaderName();
+        if (chName == null || chName.isBlank()) {
+            chName = fallbackChannelName != null && !fallbackChannelName.isBlank()
+                    ? fallbackChannelName
+                    : "Channel";
+        }
+        String uploaderUrl = streamItem.getUploaderUrl();
+        String chId = extractChannelIdFromUrl(uploaderUrl);
+        if (chId == null || chId.isBlank()) {
+            chId = fallbackChannelId != null ? fallbackChannelId : "";
+        }
+        String uploaderHandle = extractHandle(uploaderUrl, uploaderUrl);
+
+        String pubAt = "";
+        DateWrapper ud = streamItem.getUploadDate();
+        if (ud != null && ud.offsetDateTime() != null) {
+            pubAt = ud.offsetDateTime().toString();
+        }
+        String textualDate = null;
+        try {
+            textualDate = streamItem.getTextualUploadDate();
+        } catch (Throwable ignored) {
+        }
+        long dur = streamItem.getDuration();
+        String thumb = pickBestImageUrl(streamItem.getThumbnails());
+        if (thumb == null) {
+            thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+        }
+
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("videoId", vid);
+        v.put("title", streamItem.getName() != null ? streamItem.getName() : "Untitled");
+        v.put("channelName", chName);
+        v.put("channelId", chId);
+        v.put("uploaderHandle", uploaderHandle);
+        v.put("thumbnailUrl", thumb);
+        v.put("publishedAt", pubAt);
+        v.put("textualDate", textualDate);
+        v.put("durationSeconds", dur > 0 ? dur : null);
+        v.put("isShort", streamItem.isShortFormContent());
+        return v;
+    }
+
     private static String mapChannelTabKey(String raw) {
         if (raw == null) return ChannelTabs.VIDEOS;
         return switch (raw.trim().toLowerCase(Locale.ROOT)) {
@@ -407,6 +422,38 @@ public final class Main {
                 return;
             }
             sendJson(ex, 200, searchChannelsInternal(q.trim()));
+        } catch (Exception e) {
+            sendError(ex, 500, safeMessage(e));
+        }
+    }
+
+    // ── /search/videos?q=... ─────────────────────────────────────────────────
+
+    private static void handleSearchVideos(HttpExchange ex) throws IOException {
+        if (handleCorsPreflight(ex)) return;
+        try {
+            String q = getQueryParam(ex.getRequestURI(), "q");
+            if (q == null || q.isBlank()) {
+                sendJson(ex, 200, Collections.emptyList());
+                return;
+            }
+            StreamingService yt = ServiceList.YouTube;
+            SearchExtractor searchExtractor = yt.getSearchExtractor(
+                    q.trim(),
+                    Collections.singletonList("videos"),
+                    null
+            );
+            searchExtractor.fetchPage();
+            ListExtractor.InfoItemsPage<InfoItem> page = searchExtractor.getInitialPage();
+            List<Map<String, Object>> out = new ArrayList<>();
+            if (page != null && page.getItems() != null) {
+                for (InfoItem item : page.getItems()) {
+                    if (!(item instanceof StreamInfoItem streamItem)) continue;
+                    Map<String, Object> serialized = serializeStreamInfoItem(streamItem, "", "");
+                    if (serialized != null) out.add(serialized);
+                }
+            }
+            sendJson(ex, 200, out);
         } catch (Exception e) {
             sendError(ex, 500, safeMessage(e));
         }

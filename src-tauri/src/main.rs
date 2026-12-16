@@ -264,6 +264,12 @@ fn list_watch_history(
 }
 
 #[tauri::command]
+fn remove_watch_history_item(state: State<'_, AppState>, video_id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::remove_watch_history_item(&conn, &video_id)
+}
+
+#[tauri::command]
 fn clear_watch_history(state: State<'_, AppState>) -> Result<(), String> {
     let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
     db::clear_watch_history(&conn)
@@ -304,6 +310,28 @@ async fn fetch_channel_tab(
 #[tauri::command]
 async fn search_channels(state: State<'_, AppState>, query: String) -> Result<Vec<ResolvedChannel>, String> {
     youtube::search_channels(&state.sidecar, &query).await
+}
+
+#[tauri::command]
+async fn search_curated_videos(
+    state: State<'_, AppState>,
+    query: String,
+    target_channel_id: Option<String>,
+) -> Result<Vec<VideoFeedItem>, String> {
+    let (channels, hide_shorts) = {
+        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let settings = db::load_settings(&conn);
+        let list = db::list_channels(&conn)?;
+        (list, settings.hide_shorts)
+    };
+    youtube::search_curated_videos(
+        &state.sidecar,
+        &query,
+        &channels,
+        target_channel_id.as_deref(),
+        hide_shorts,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -532,6 +560,7 @@ fn main() {
             list_local_playlist_videos,
             upsert_watch_history,
             list_watch_history,
+            remove_watch_history_item,
             clear_watch_history,
             export_backup,
             import_backup,
@@ -539,6 +568,7 @@ fn main() {
             resolve_channel,
             fetch_channel_tab,
             search_channels,
+            search_curated_videos,
             resolve_playlist,
             resolve_video_stream,
             prefetch_video_stream,

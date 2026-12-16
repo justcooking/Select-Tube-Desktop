@@ -423,8 +423,7 @@ pub fn create_local_playlist(conn: &Connection, name: &str) -> Result<LocalPlayl
         "INSERT INTO local_playlists (id, name, created_at) VALUES (?1, ?2, ?3)",
         params![id, name.trim(), now],
     )
-    .map_err(|e| e.to_string())?;
-    Ok(LocalPlaylist {
+    .map_err(|e| e.to_string())?;\n    Ok(LocalPlaylist {
         id,
         name: name.trim().to_string(),
         created_at: now,
@@ -568,6 +567,15 @@ pub fn list_watch_history(conn: &Connection, limit: i64) -> Result<Vec<WatchHist
         out.push(item.map_err(|e| e.to_string())?);
     }
     Ok(out)
+}
+
+pub fn remove_watch_history_item(conn: &Connection, video_id: &str) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM watch_history WHERE video_id = ?1",
+        params![video_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn clear_watch_history(conn: &Connection) -> Result<(), String> {
