@@ -29,7 +29,6 @@ import {
   SlidersHorizontal,
   Subtitles,
   Trash2,
-  Video,
   Volume2,
   VolumeX,
   X,
@@ -46,6 +45,7 @@ import type {
 } from "../../types";
 import { bridge } from "../../lib/bridge";
 import { buildDashManifest } from "../../lib/dashManifest";
+import { getOrCreateAudioGraph } from "../../lib/audioGraph";
 import {
   formatCountdown,
   formatPlayerTime,
@@ -54,6 +54,7 @@ import {
 import { PlayerScrubber } from "./PlayerScrubber";
 import { PlaybackSpeedDial } from "./PlaybackSpeedDial";
 import { MiniPlayer } from "./MiniPlayer";
+import { AudioOnlyStage } from "./AudioOnlyStage";
 
 const shaka: ShakaNamespace =
   (shakaModule as unknown as { default?: ShakaNamespace }).default ?? shakaModule;
@@ -68,41 +69,6 @@ function ensureShakaPolyfills(): boolean {
     return shaka.Player.isBrowserSupported();
   } catch {
     return false;
-  }
-}
-
-interface MediaAudioGraph {
-  ctx: AudioContext;
-  analyser: AnalyserNode;
-  data: Uint8Array<ArrayBuffer>;
-}
-
-const audioGraphByElement = new WeakMap<HTMLMediaElement, MediaAudioGraph>();
-
-function getOrCreateAudioGraph(el: HTMLMediaElement): MediaAudioGraph | null {
-  const existing = audioGraphByElement.get(el);
-  if (existing) {
-    if (existing.ctx.state === "suspended") {
-      void existing.ctx.resume().catch(() => {});
-    }
-    return existing;
-  }
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx();
-    const source = ctx.createMediaElementSource(el);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 1024;
-    source.connect(analyser);
-    analyser.connect(ctx.destination);
-    const data = new Uint8Array(new ArrayBuffer(analyser.fftSize));
-    const graph: MediaAudioGraph = { ctx, analyser, data };
-    audioGraphByElement.set(el, graph);
-    return graph;
-  } catch {
-    return null;
   }
 }
 
@@ -367,8 +333,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     useDashMode || selectedStream?.videoUrl.startsWith("http://127.0.0.1:")
   );
 
-  // IMPORTANT: Do NOT depend on `currentTime` state here — otherwise every `onTimeUpdate`
-  // would recreate this callback and tear down the Shaka Player effect mid-playback.
+  const getActiveAudioElement = useCallback((): HTMLMediaElement | null => {
+    return useLegacySplitAudio && audioRef.current ? audioRef.current : videoRef.current;
+  }, [useLegacySplitAudio]);
+
   const triggerMidVideoRecovery = useCallback(() => {
     if (recoveringRef.current || recoveryAttemptsRef.current >= 2) {
       return false;
@@ -601,8 +569,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       return;
     }
 
-    const activeMedia: HTMLMediaElement | null =
-      useLegacySplitAudio && audioRef.current ? audioRef.current : videoRef.current;
+    const activeMedia = getActiveAudioElement();
     if (!activeMedia) return;
 
     const graph = getOrCreateAudioGraph(activeMedia);
@@ -615,13 +582,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       const a = audioRef.current;
       if (!v || v.paused || v.ended) return;
 
-      graph.analyser.getByteTimeDomainData(graph.data);
+      graph.analyser.getByteTimeDomainData(graph.timeData);
       let sumSq = 0;
-      for (let i = 0; i < graph.data.length; i++) {
-        const norm = (graph.data[i] - 128) / 128;
+      for (let i = 0; i < graph.timeData.length; i++) {
+        const norm = (graph.timeData[i] - 128) / 128;
         sumSq += norm * norm;
       }
-      const rms = Math.sqrt(sumSq / graph.data.length);
+      const rms = Math.sqrt(sumSq / graph.timeData.length);
 
       if (rms < 0.014) {
         silentTicks += 1;
@@ -649,7 +616,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       if (videoRef.current) videoRef.current.playbackRate = speedRef.current;
       if (audioRef.current && useLegacySplitAudio) audioRef.current.playbackRate = speedRef.current;
     };
-  }, [skipSilence, isPlaying, speed, useLegacySplitAudio, isLocalProxyStream]);
+  }, [skipSilence, isPlaying, speed, useLegacySplitAudio, isLocalProxyStream, getActiveAudioElement]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -1107,6 +1074,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const progressRatio = duration > 0 ? currentTime / duration : 0;
   const activeChannelId = resolved?.channelId || video.channelId;
   const activeChannelName = resolved?.channelName ?? video.channelName;
+  const showAudioDesk = Boolean(audioOnly && !loading && !error && selectedStream);
 
   return (
     <>
@@ -1123,33 +1091,35 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 <ChevronDown size={16} />
                 Mini
               </button>
-              <div style={{ minWidth: 0 }}>
-                <div
-                  style={{
-                    fontSize: 13.5,
-                    fontWeight: 600,
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {resolved?.title ?? video.title}
+              {!showAudioDesk && (
+                <div style={{ minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {resolved?.title ?? video.title}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                    {activeChannelId && onOpenChannel ? (
+                      <button
+                        type="button"
+                        className="channel-inline-link"
+                        onClick={() => onOpenChannel(activeChannelId, activeChannelName)}
+                      >
+                        {activeChannelName}
+                      </button>
+                    ) : (
+                      activeChannelName
+                    )}
+                    {activeChapter ? ` · ${activeChapter.title}` : ""}
+                  </div>
                 </div>
-                <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                  {activeChannelId && onOpenChannel ? (
-                    <button
-                      type="button"
-                      className="channel-inline-link"
-                      onClick={() => onOpenChannel(activeChannelId, activeChannelName)}
-                    >
-                      {activeChannelName}
-                    </button>
-                  ) : (
-                    activeChannelName
-                  )}
-                  {activeChapter ? ` · ${activeChapter.title}` : ""}
-                </div>
-              </div>
+              )}
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1395,32 +1365,28 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     />
                   )}
 
-                  {audioOnly && !loading && !error && (
-                    <div className="audio-only-stage" onClick={(e) => e.stopPropagation()}>
-                      <div className="audio-only-art">
-                        <img
-                          src={resolved?.thumbnailUrl ?? video.thumbnailUrl}
-                          alt={resolved?.title ?? video.title}
-                        />
-                        <div className="audio-only-badge mono">
-                          <Headphones size={12} /> Audio Only
-                        </div>
-                      </div>
-                      <div className="audio-only-title">{resolved?.title ?? video.title}</div>
-                      <div className="audio-only-channel">
-                        {activeChannelName}
-                        {activeChapter ? ` · ${activeChapter.title}` : ""}
-                      </div>
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setAudioOnly(false);
-                          flashHud("Video Restored");
-                        }}
-                      >
-                        <Video size={13} /> Show Video
-                      </button>
-                    </div>
+                  {showAudioDesk && (
+                    <AudioOnlyStage
+                      title={resolved?.title ?? video.title}
+                      channelName={activeChannelName}
+                      channelId={activeChannelId}
+                      thumbnailUrl={resolved?.thumbnailUrl ?? video.thumbnailUrl}
+                      chapterTitle={activeChapter?.title ?? null}
+                      speed={speed}
+                      audioLangTag={
+                        selectedAudioTrack?.languageCode?.split("-")[0] ?? null
+                      }
+                      skipSilence={skipSilence}
+                      isPlaying={isPlaying}
+                      canAnalyseAudio={isLocalProxyStream}
+                      getMediaElement={getActiveAudioElement}
+                      onShowVideo={() => {
+                        setAudioOnly(false);
+                        flashHud("Video Restored");
+                      }}
+                      onMinimize={onMinimize}
+                      onOpenChannel={onOpenChannel}
+                    />
                   )}
                 </>
               )}
