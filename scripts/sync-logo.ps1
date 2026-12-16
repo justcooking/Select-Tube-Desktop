@@ -26,4 +26,8 @@ try {
     Pop-Location
 }
 
+# Clear cached Windows .res / resource.lib so Cargo re-embeds the updated icon.ico into the .exe
+$BuildOutDirs = Join-Path $RootDir "src-tauri\target\*\build\select-tube-desktop-*"
+Get-ChildItem -Path $BuildOutDirs -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
 Write-Host "SelectTube brand logo and desktop app icons updated." -ForegroundColor Green
