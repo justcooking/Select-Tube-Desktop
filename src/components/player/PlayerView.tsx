@@ -331,7 +331,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return parseChaptersFromDescription(resolved.description, duration || resolved.durationSeconds || 0);
   }, [resolved, duration]);
 
-  // Deduplicate audio tracks by display label so duplicate "Default" entries never appear
   const audioTracks = useMemo(() => {
     const raw = resolved?.audioTracks ?? [];
     const byLabel = new Map<string, AudioTrack>();
@@ -368,13 +367,15 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     useDashMode || selectedStream?.videoUrl.startsWith("http://127.0.0.1:")
   );
 
+  // IMPORTANT: Do NOT depend on `currentTime` state here — otherwise every `onTimeUpdate`
+  // would recreate this callback and tear down the Shaka Player effect mid-playback.
   const triggerMidVideoRecovery = useCallback(() => {
     if (recoveringRef.current || recoveryAttemptsRef.current >= 2) {
       return false;
     }
     recoveryAttemptsRef.current += 1;
     recoveringRef.current = true;
-    const resumeAt = videoRef.current?.currentTime ?? currentTime;
+    const resumeAt = videoRef.current?.currentTime ?? 0;
     if (Number.isFinite(resumeAt) && resumeAt > 0) {
       pendingSeekRef.current = resumeAt;
     }
@@ -382,7 +383,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     flashHud("Reconnecting...");
     setReloadToken((t) => t + 1);
     return true;
-  }, [currentTime, flashHud]);
+  }, [flashHud]);
+
+  const triggerMidVideoRecoveryRef = useRef(triggerMidVideoRecovery);
+  triggerMidVideoRecoveryRef.current = triggerMidVideoRecovery;
 
   useEffect(() => {
     hasPlayedRef.current = false;
@@ -502,9 +506,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
     const onShakaError = () => {
       if (cancelled) return;
-      // Only re-resolve mid-video if playback had already started; on initial load,
-      // fall back immediately to direct playback so the video starts cleanly.
-      if (hasPlayedRef.current && triggerMidVideoRecovery()) {
+      if (hasPlayedRef.current && triggerMidVideoRecoveryRef.current()) {
         return;
       }
       setDashFailed(true);
@@ -576,7 +578,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       }
       URL.revokeObjectURL(manifestUrl);
     };
-  }, [useDashMode, dashManifest, selectShakaVariant, triggerMidVideoRecovery]);
+  }, [useDashMode, dashManifest, selectShakaVariant]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -771,7 +773,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   );
 
   const handlePreviousTrack = useCallback(() => {
-    const pos = videoRef.current?.currentTime ?? currentTime;
+    const pos = videoRef.current?.currentTime ?? 0;
     if (pos > 3 || !canPlayPrevious) {
       seekTo(0);
       syncPlay();
@@ -779,7 +781,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       return;
     }
     onPlayPrevious();
-  }, [currentTime, canPlayPrevious, seekTo, syncPlay, flashHud, onPlayPrevious]);
+  }, [canPlayPrevious, seekTo, syncPlay, flashHud, onPlayPrevious]);
 
   const handleQualitySwitch = (option: StreamOption) => {
     const inDash = Boolean(
@@ -795,7 +797,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       return;
     }
 
-    const resumeAt = videoRef.current?.currentTime ?? currentTime;
+    const resumeAt = videoRef.current?.currentTime ?? 0;
     pendingSeekRef.current = resumeAt;
     setSelectedStream(option);
     setPopover("none");
@@ -818,7 +820,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       return;
     }
 
-    const resumeAt = videoRef.current?.currentTime ?? currentTime;
+    const resumeAt = videoRef.current?.currentTime ?? 0;
     pendingSeekRef.current = resumeAt;
     setSelectedAudioTrack(track);
     setPopover("none");
@@ -1294,7 +1296,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     }}
                     onError={() => {
                       if (!useDashMode) {
-                        if (!triggerMidVideoRecovery()) {
+                        if (!triggerMidVideoRecoveryRef.current()) {
                           setError("Playback was interrupted. Click Retry to resume.");
                         }
                       }
