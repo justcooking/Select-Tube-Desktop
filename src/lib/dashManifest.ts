@@ -120,16 +120,14 @@ export function buildDashManifest(resolved: ResolvedVideoStream): BuiltDashManif
     lines.push(`    </AdaptationSet>`);
   }
 
-  // Place each distinct audio language track in its own AdaptationSet so Shaka
-  // exposes every (video, audio) variant cleanly for instant language switching.
+  // Standard MPEG-DASH AdaptationSet per audio language (no non-standard attributes)
   for (const a of audioCandidates) {
     const langAttr = a.languageCode ? ` lang="${escapeXml(a.languageCode)}"` : "";
-    const labelAttr = a.label ? ` label="${escapeXml(a.label)}"` : "";
     const bw = a.bitrate > 0 ? a.bitrate : 128000;
     lines.push(
       `    <AdaptationSet id="${setIdx++}" contentType="audio" mimeType="${escapeXml(
         a.mimeType
-      )}"${langAttr}${labelAttr} segmentAlignment="true" startWithSAP="1">`
+      )}"${langAttr} segmentAlignment="true" startWithSAP="1">`
     );
     lines.push(
       `      <Representation id="${escapeXml(a.id)}" codecs="${escapeXml(

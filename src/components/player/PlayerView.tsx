@@ -114,6 +114,13 @@ function qualityBadge(opt: StreamOption): string | null {
   return fpsTag;
 }
 
+function audioTrackDisplayLabel(track: AudioTrack): string {
+  const trimmed = track.label?.trim();
+  if (trimmed) return trimmed;
+  if (track.languageCode?.trim()) return track.languageCode.trim().toUpperCase();
+  return "Default";
+}
+
 const INLINE_TIMESTAMP_RE = /\b((?:\d{1,2}:)?[0-5]?\d:[0-5]\d)\b/g;
 const CHAPTER_START_RE =
   /^\s*[-•*]?\s*(?:\[|\()?((\d{1,2}:)?[0-5]?\d:[0-5]\d)(?:\]|\))?\s*[-–—:]?\s*(.+)$/;
@@ -292,6 +299,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   const hudTimeoutRef = useRef<number | null>(null);
   const pendingSeekRef = useRef<number>(initialPositionSec);
+  const hasPlayedRef = useRef<boolean>(false);
   const recoveryAttemptsRef = useRef<number>(0);
   const recoveringRef = useRef<boolean>(false);
   const forceRefreshNextRef = useRef<boolean>(false);
@@ -323,7 +331,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return parseChaptersFromDescription(resolved.description, duration || resolved.durationSeconds || 0);
   }, [resolved, duration]);
 
-  const audioTracks = resolved?.audioTracks ?? [];
+  // Deduplicate audio tracks by display label so duplicate "Default" entries never appear
+  const audioTracks = useMemo(() => {
+    const raw = resolved?.audioTracks ?? [];
+    const byLabel = new Map<string, AudioTrack>();
+    for (const track of raw) {
+      const key = audioTrackDisplayLabel(track).toLowerCase();
+      if (!byLabel.has(key)) {
+        byLabel.set(key, track);
+      }
+    }
+    return [...byLabel.values()];
+  }, [resolved]);
+
   const subtitles = resolved?.subtitles ?? [];
 
   const dashManifest = useMemo(() => {
@@ -344,6 +364,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     !useDashMode && selectedStream && !selectedStream.isMuxed && legacyAudioUrl
   );
 
+  const isLocalProxyStream = Boolean(
+    useDashMode || selectedStream?.videoUrl.startsWith("http://127.0.0.1:")
+  );
+
   const triggerMidVideoRecovery = useCallback(() => {
     if (recoveringRef.current || recoveryAttemptsRef.current >= 2) {
       return false;
@@ -361,6 +385,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   }, [currentTime, flashHud]);
 
   useEffect(() => {
+    hasPlayedRef.current = false;
     recoveryAttemptsRef.current = 0;
     recoveringRef.current = false;
     forceRefreshNextRef.current = false;
@@ -477,9 +502,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
     const onShakaError = () => {
       if (cancelled) return;
-      if (!triggerMidVideoRecovery()) {
-        setDashFailed(true);
+      // Only re-resolve mid-video if playback had already started; on initial load,
+      // fall back immediately to direct playback so the video starts cleanly.
+      if (hasPlayedRef.current && triggerMidVideoRecovery()) {
+        return;
       }
+      setDashFailed(true);
     };
     player.addEventListener("error", onShakaError);
 
@@ -561,10 +589,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     applyTrackMode();
     const id = window.setTimeout(applyTrackMode, 120);
     return () => window.clearTimeout(id);
-  }, [selectedSubtitle, selectedStream]);
+  }, [selectedSubtitle, selectedStream, useDashMode]);
 
   useEffect(() => {
-    if (!skipSilence || !isPlaying) {
+    if (!skipSilence || !isPlaying || !isLocalProxyStream) {
       setIsSkippingNow(false);
       if (videoRef.current) videoRef.current.playbackRate = speed;
       if (audioRef.current && useLegacySplitAudio) audioRef.current.playbackRate = speed;
@@ -619,7 +647,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       if (videoRef.current) videoRef.current.playbackRate = speedRef.current;
       if (audioRef.current && useLegacySplitAudio) audioRef.current.playbackRate = speedRef.current;
     };
-  }, [skipSilence, isPlaying, speed, useLegacySplitAudio]);
+  }, [skipSilence, isPlaying, speed, useLegacySplitAudio, isLocalProxyStream]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -775,6 +803,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   };
 
   const handleAudioSwitch = (track: AudioTrack) => {
+    const label = audioTrackDisplayLabel(track);
     const inDash = Boolean(
       dashManifest &&
         selectedStream &&
@@ -785,7 +814,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       selectShakaVariant(shakaPlayerRef.current, selectedStream, track);
       setSelectedAudioTrack(track);
       setPopover("none");
-      flashHud(`Audio · ${track.label || "Default"}`);
+      flashHud(`Audio · ${label}`);
       return;
     }
 
@@ -793,7 +822,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     pendingSeekRef.current = resumeAt;
     setSelectedAudioTrack(track);
     setPopover("none");
-    flashHud(`Audio · ${track.label || "Default"}`);
+    flashHud(`Audio · ${label}`);
   };
 
   const handleSubtitleSwitch = (sub: SubtitleTrack | null) => {
@@ -1234,8 +1263,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               {selectedStream && (
                 <>
                   <video
+                    key={useDashMode ? `dash-${video.videoId}` : `direct-${video.videoId}-${selectedStream.id}`}
                     ref={videoRef}
-                    crossOrigin="anonymous"
+                    crossOrigin={isLocalProxyStream ? "anonymous" : undefined}
                     src={useDashMode ? undefined : selectedStream.videoUrl}
                     playsInline
                     style={
@@ -1299,6 +1329,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       }
                     }}
                     onPlaying={() => {
+                      hasPlayedRef.current = true;
                       recoveryAttemptsRef.current = 0;
                       setIsPlaying(true);
                       if (audioRef.current && useLegacySplitAudio) {
@@ -1340,7 +1371,26 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   </video>
 
                   {useLegacySplitAudio && legacyAudioUrl && (
-                    <audio ref={audioRef} src={legacyAudioUrl} preload="auto" />
+                    <audio
+                      key={legacyAudioUrl}
+                      ref={audioRef}
+                      crossOrigin={legacyAudioUrl.startsWith("http://127.0.0.1:") ? "anonymous" : undefined}
+                      src={legacyAudioUrl}
+                      preload="auto"
+                      onLoadedMetadata={(e) => {
+                        const a = e.currentTarget;
+                        const v = videoRef.current;
+                        a.playbackRate = speedRef.current;
+                        a.volume = volumeRef.current;
+                        a.muted = mutedRef.current;
+                        if (v) {
+                          a.currentTime = v.currentTime;
+                          if (!v.paused) {
+                            a.play().catch(() => {});
+                          }
+                        }
+                      }}
+                    />
                   )}
 
                   {audioOnly && !loading && !error && (
@@ -1443,7 +1493,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               </div>
             )}
 
-            {popover === "audio" && audioTracks.length > 0 && (
+            {popover === "audio" && audioTracks.length > 1 && (
               <div className="player-popover" style={{ width: 240, maxHeight: 300, overflowY: "auto" }}>
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Audio Track
@@ -1456,7 +1506,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       onClick={() => handleAudioSwitch(track)}
                     >
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {track.label || "Default"}
+                        {audioTrackDisplayLabel(track)}
                       </span>
                       {track.isOriginal && (
                         <span className="mono" style={{ fontSize: 10.5, color: "#a1a1aa", flexShrink: 0 }}>
@@ -1669,8 +1719,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         <Languages size={14} />
                         <span style={{ maxWidth: 64, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {selectedAudioTrack?.languageCode?.split("-")[0]?.toUpperCase() ||
-                            selectedAudioTrack?.label ||
-                            "Audio"}
+                            (selectedAudioTrack ? audioTrackDisplayLabel(selectedAudioTrack) : "Audio")}
                         </span>
                       </button>
                     )}
