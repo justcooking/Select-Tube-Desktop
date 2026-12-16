@@ -21,7 +21,7 @@ use youtube::{
 };
 
 #[cfg(target_os = "windows")]
-fn remove_window_border(window: &WebviewWindow) {
+fn apply_window_chrome(window: &WebviewWindow, theme: &str) {
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(
@@ -32,14 +32,44 @@ fn remove_window_border(window: &WebviewWindow) {
         ) -> i32;
     }
 
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+    // COLORREF is 0x00BBGGRR
+    const COLOR_DARK_BG: u32 = 0x000B0909; // #09090B (Cinema-Dark)
+    const COLOR_LIGHT_BG: u32 = 0x00EBF2F5; // #F5F2EB (Warm Parchment)
+
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
 
     if let Ok(hwnd) = window.hwnd() {
         let hwnd_raw = hwnd.0 as isize;
-        let dark_mode: u32 = 1;
+        let is_light = theme == "light";
+        let dark_mode: u32 = if is_light { 0 } else { 1 };
         let border_none: u32 = DWMWA_COLOR_NONE;
+        let caption_color: u32 = if is_light {
+            COLOR_LIGHT_BG
+        } else {
+            COLOR_DARK_BG
+        };
         unsafe {
             let _ = DwmSetWindowAttribute(
                 hwnd_raw,
@@ -53,12 +83,27 @@ fn remove_window_border(window: &WebviewWindow) {
                 &border_none as *const u32 as *const std::ffi::c_void,
                 std::mem::size_of::<u32>() as u32,
             );
+            let _ = DwmSetWindowAttribute(
+                hwnd_raw,
+                DWMWA_CAPTION_COLOR,
+                &caption_color as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = SetWindowPos(
+                hwnd_raw,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn remove_window_border(_window: &WebviewWindow) {}
+fn apply_window_chrome(_window: &WebviewWindow, _theme: &str) {}
 
 struct CachedStream {
     stream: ResolvedVideoStream,
@@ -93,10 +138,21 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
-fn update_setting(state: State<'_, AppState>, key: String, value: String) -> Result<AppSettings, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
-    db::set_setting(&conn, &key, &value)?;
-    Ok(db::load_settings(&conn))
+fn update_setting(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Result<AppSettings, String> {
+    let settings = {
+        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        db::set_setting(&conn, &key, &value)?;
+        db::load_settings(&conn)
+    };
+    if key == "theme" {
+        apply_window_chrome(&window, &settings.theme);
+    }
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -495,7 +551,11 @@ async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem
 }
 
 #[tauri::command]
-fn set_pip_mode(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+fn set_pip_mode(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
     if enabled {
         window
             .set_min_size(Some(Size::Logical(LogicalSize::new(360.0, 202.0))))
@@ -513,7 +573,12 @@ fn set_pip_mode(window: WebviewWindow, enabled: bool) -> Result<(), String> {
             .set_size(Size::Logical(LogicalSize::new(1280.0, 820.0)))
             .map_err(|e| e.to_string())?;
     }
-    remove_window_border(&window);
+    let theme = state
+        .db
+        .lock()
+        .map(|conn| db::load_settings(&conn).theme)
+        .unwrap_or_else(|_| "dark".to_string());
+    apply_window_chrome(&window, &theme);
     Ok(())
 }
 
@@ -526,9 +591,10 @@ fn main() {
                 .expect("Could not resolve app data directory");
             let db_path = data_dir.join("selecttube.db");
             let conn = db::init_db(&db_path).expect("Failed to initialize SQLite database");
+            let initial_theme = db::load_settings(&conn).theme;
 
             if let Some(window) = app.get_webview_window("main") {
-                remove_window_border(&window);
+                apply_window_chrome(&window, &initial_theme);
             }
 
             let sidecar = Arc::new(SidecarManager::spawn(&data_dir));
