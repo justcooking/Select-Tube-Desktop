@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { Download, Lock, Shield, Upload } from "lucide-react";
-import type { AppSettings, BackupBundle } from "../types";
+import { Download, Lock, RefreshCw, Shield, Upload } from "lucide-react";
+import type { AppSettings, BackupBundle, UpdateInfo } from "../types";
 import { bridge } from "../lib/bridge";
 
 interface SettingsViewProps {
@@ -23,6 +23,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [currentPw, setCurrentPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setMessage(null);
+    try {
+      const info = await bridge.checkForUpdate();
+      setUpdateInfo(info);
+      if (!info.available) {
+        setMessage(`You are on the latest version (v${info.currentVersion}).`);
+      }
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    setMessage(null);
+    try {
+      await bridge.installUpdate();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+      setInstallingUpdate(false);
+    }
+  };
 
   const update = async (key: string, value: string) => {
     const next = await bridge.updateSetting(key, value);
@@ -233,6 +263,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={handleImport}
                 />
               </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">App Updates</div>
+        <div className="row-list">
+          <div className="list-row">
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 500 }}>
+                {updateInfo?.available && updateInfo.version
+                  ? `Update available: v${updateInfo.version}`
+                  : "Automatic In-App Updates"}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                {updateInfo?.available
+                  ? "Download and install the signed update, then restart automatically."
+                  : "Check GitHub Releases for newer versions of SelectTube."}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleCheckUpdate}
+                disabled={checkingUpdate || installingUpdate}
+              >
+                <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
+                {checkingUpdate ? "Checking..." : "Check for Updates"}
+              </button>
+              {updateInfo?.available && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={handleInstallUpdate}
+                  disabled={installingUpdate}
+                >
+                  <Download size={13} />
+                  {installingUpdate ? "Installing..." : "Update & Restart"}
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -25,6 +25,7 @@ import type {
   LocalPlaylist,
   NavTab,
   ParsedYouTubeLink,
+  UpdateInfo,
   VideoFeedItem,
   WatchHistoryItem,
   YouTubePlaylist,
@@ -104,6 +105,8 @@ export const App: React.FC = () => {
   // Video context menu + toast
   const [videoMenu, setVideoMenu] = useState<VideoMenuTarget | null>(null);
   const [appToast, setAppToast] = useState<string | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   const activeVideoRef = useRef<VideoFeedItem | null>(null);
   activeVideoRef.current = activeVideo;
@@ -116,6 +119,21 @@ export const App: React.FC = () => {
   const flashAppToast = useCallback((msg: string) => {
     setAppToast(msg);
     window.setTimeout(() => setAppToast(null), 1900);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    bridge
+      .checkForUpdate()
+      .then((info) => {
+        if (!cancelled && info.available) {
+          setAvailableUpdate(info);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -580,6 +598,53 @@ export const App: React.FC = () => {
           </aside>
 
           <main className="main-pane">
+            {availableUpdate?.available && (
+              <div
+                className="list-row"
+                style={{
+                  marginBottom: 16,
+                  padding: "10px 14px",
+                  borderRadius: 10,
+                  border: "1px solid var(--hairline-strong)",
+                  background: "var(--surface-2)",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>
+                    SelectTube v{availableUpdate.version} is available
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    You are currently on v{availableUpdate.currentVersion}.
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={installingUpdate}
+                    onClick={async () => {
+                      setInstallingUpdate(true);
+                      try {
+                        await bridge.installUpdate();
+                      } catch {
+                        setInstallingUpdate(false);
+                        flashAppToast("Update failed — try again in Settings");
+                      }
+                    }}
+                  >
+                    {installingUpdate ? "Installing..." : "Update & Restart"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={installingUpdate}
+                    onClick={() => setAvailableUpdate(null)}
+                  >
+                    Later
+                  </button>
+                </div>
+              </div>
+            )}
             {tab === "feed" && (
               <div>
                 <div className="page-header">

@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{LogicalSize, Manager, RunEvent, Size, State, WebviewWindow};
+use tauri_plugin_updater::UpdaterExt;
 use youtube::{
     ChannelTabPage, ResolvedChannel, ResolvedPlaylist, ResolvedVideoStream, VideoFeedItem,
     YtDlpStatus,
@@ -582,8 +583,52 @@ fn set_pip_mode(
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    available: bool,
+    current_version: String,
+    version: Option<String>,
+    body: Option<String>,
+}
+
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    let current_version = app.package_info().version.to_string();
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await.map_err(|e| e.to_string())? {
+        Some(update) => Ok(UpdateInfo {
+            available: true,
+            current_version,
+            version: Some(update.version),
+            body: update.body,
+        }),
+        None => Ok(UpdateInfo {
+            available: false,
+            current_version,
+            version: None,
+            body: None,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
+        app.restart();
+    }
+    Ok(())
+}
+
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -639,7 +684,9 @@ fn main() {
             resolve_video_stream,
             prefetch_video_stream,
             fetch_all_feeds,
-            set_pip_mode
+            set_pip_mode,
+            check_for_update,
+            install_update
         ])
         .build(tauri::generate_context!())
         .expect("error while building SelectTube Desktop");

@@ -197,3 +197,10 @@ export type ParsedYouTubeLink =
   | { type: "video"; videoId: string }
   | { type: "playlist"; playlistId: string }
   | { type: "channel"; query: string };
+
+export interface UpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  version?: string | null;
+  body?: string | null;
+}

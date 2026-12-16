@@ -11,6 +11,7 @@ import type {
   ResolvedChannel,
   ResolvedPlaylist,
   ResolvedVideoStream,
+  UpdateInfo,
   VideoFeedItem,
   WatchHistoryItem,
   YouTubePlaylist,
@@ -339,6 +340,15 @@ export const bridge = {
 
   async setPipMode(enabled: boolean): Promise<void> {
     if (isTauri()) return invoke<void>("set_pip_mode", { enabled });
+  },
+
+  async checkForUpdate(): Promise<UpdateInfo> {
+    if (isTauri()) return invoke<UpdateInfo>("check_for_update");
+    return { available: false, currentVersion: "0.1.0", version: null, body: null };
+  },
+
+  async installUpdate(): Promise<void> {
+    if (isTauri()) return invoke<void>("install_update");
   },
 
   windowControls: {
