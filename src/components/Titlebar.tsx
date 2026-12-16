@@ -1,33 +1,34 @@
 import React, { useState } from "react";
 import { Link2, Minus, Moon, Square, Sun, X } from "lucide-react";
+import type { ParsedYouTubeLink } from "../types";
 import { bridge } from "../lib/bridge";
-import { extractVideoId } from "../lib/format";
+import { parseYouTubeLink } from "../lib/format";
 import { BrandLogo } from "./BrandLogo";
 
 interface TitlebarProps {
   theme: "dark" | "light";
   onToggleTheme: () => void;
-  onOpenDirectVideo: (videoId: string) => void;
+  onOpenLink: (link: ParsedYouTubeLink) => void;
 }
 
 export const Titlebar: React.FC<TitlebarProps> = ({
   theme,
   onToggleTheme,
-  onOpenDirectVideo,
+  onOpenLink,
 }) => {
   const [urlInput, setUrlInput] = useState("");
   const [hintError, setHintError] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const id = extractVideoId(urlInput);
-    if (!id) {
+    const parsed = parseYouTubeLink(urlInput);
+    if (!parsed) {
       setHintError(true);
       setTimeout(() => setHintError(false), 1600);
       return;
     }
     setUrlInput("");
-    onOpenDirectVideo(id);
+    onOpenLink(parsed);
   };
 
   return (
@@ -50,8 +51,8 @@ export const Titlebar: React.FC<TitlebarProps> = ({
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder={
               hintError
-                ? "Paste a valid YouTube video URL"
-                : "Open a YouTube video link..."
+                ? "Paste a valid YouTube video, channel, or playlist URL"
+                : "Open a YouTube video, channel, or playlist link..."
             }
           />
         </form>

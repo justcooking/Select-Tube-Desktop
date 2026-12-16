@@ -1,3 +1,5 @@
+import type { ParsedYouTubeLink } from "../types";
+
 export function formatPlayerTime(totalSeconds: number): string {
   if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return "0:00";
   const rounded = Math.floor(totalSeconds);
@@ -57,6 +59,69 @@ export function extractVideoId(input: string): string | null {
   } catch {
     return null;
   }
+  return null;
+}
+
+export function parseYouTubeLink(input: string): ParsedYouTubeLink | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) {
+    return { type: "video", videoId: trimmed };
+  }
+  if (trimmed.startsWith("@") && trimmed.length >= 2 && !trimmed.includes(" ")) {
+    return { type: "channel", query: trimmed };
+  }
+  if (trimmed.startsWith("UC") && trimmed.length >= 20 && !trimmed.includes(" ")) {
+    return { type: "channel", query: trimmed };
+  }
+  if (/^(PL|OLAK5uy_|UU|LL|RD)[A-Za-z0-9_-]{10,}$/.test(trimmed)) {
+    return { type: "playlist", playlistId: trimmed };
+  }
+
+  try {
+    const url = new URL(trimmed.startsWith("http") ? trimmed : `https://${trimmed}`);
+    const host = url.hostname.toLowerCase();
+    if (!host.includes("youtube.com") && !host.includes("youtu.be")) {
+      return null;
+    }
+
+    if (host.includes("youtu.be")) {
+      const id = url.pathname.replace(/^\//, "").split("/")[0];
+      if (id && id.length === 11) {
+        return { type: "video", videoId: id };
+      }
+    }
+
+    const path = url.pathname;
+    if (path === "/playlist") {
+      const list = url.searchParams.get("list");
+      if (list) return { type: "playlist", playlistId: list };
+    }
+
+    const v = url.searchParams.get("v");
+    if (v && v.length === 11) {
+      return { type: "video", videoId: v };
+    }
+
+    const shortsMatch = path.match(/^\/shorts\/([A-Za-z0-9_-]{11})/);
+    if (shortsMatch) return { type: "video", videoId: shortsMatch[1] };
+
+    const embedMatch = path.match(/^\/(?:embed|v)\/([A-Za-z0-9_-]{11})/);
+    if (embedMatch) return { type: "video", videoId: embedMatch[1] };
+
+    if (
+      path.startsWith("/@") ||
+      path.startsWith("/channel/") ||
+      path.startsWith("/c/") ||
+      path.startsWith("/user/")
+    ) {
+      return { type: "channel", query: url.toString() };
+    }
+  } catch {
+    return null;
+  }
+
   return null;
 }
 

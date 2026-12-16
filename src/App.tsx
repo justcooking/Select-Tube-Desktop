@@ -6,9 +6,11 @@ import {
   ListPlus,
   ListStart,
   ListVideo,
+  Loader2,
   Lock,
   MoreVertical,
   Play,
+  Plus,
   Radio,
   RefreshCw,
   Search,
@@ -22,12 +24,13 @@ import type {
   Channel,
   LocalPlaylist,
   NavTab,
+  ParsedYouTubeLink,
   VideoFeedItem,
   WatchHistoryItem,
   YouTubePlaylist,
 } from "./types";
 import { bridge, isTauri } from "./lib/bridge";
-import { formatPlayerTime, formatRelativeDate } from "./lib/format";
+import { formatCountdown, formatPlayerTime, formatRelativeDate } from "./lib/format";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "./lib/prefetch";
 import { Titlebar } from "./components/Titlebar";
 import { OnboardingView } from "./components/OnboardingView";
@@ -39,10 +42,30 @@ import { SettingsView } from "./components/SettingsView";
 import { PlayerView } from "./components/player/PlayerView";
 import { VideoContextMenu, type VideoMenuTarget } from "./components/VideoContextMenu";
 
+type LinkGateState =
+  | { kind: "none" }
+  | { kind: "checking" }
+  | {
+      kind: "not_allowed";
+      videoTitle: string;
+      channelId: string;
+      channelName: string;
+      thumbnailUrl: string;
+      adding: boolean;
+    }
+  | {
+      kind: "cooling_off";
+      videoTitle: string;
+      channelName: string;
+      activatesAt: number;
+    }
+  | { kind: "error"; message: string };
+
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [settings, setSettings] = useState<AppSettings>({
     onboardingCompleted: false,
+    firstSetupConsumed: false,
     theme: "dark",
     hideShorts: true,
     defaultQuality: "1080",
@@ -74,6 +97,10 @@ export const App: React.FC = () => {
   const [queue, setQueue] = useState<VideoFeedItem[]>([]);
   const [sessionHistory, setSessionHistory] = useState<VideoFeedItem[]>([]);
 
+  // Direct link curation gate modal
+  const [linkGate, setLinkGate] = useState<LinkGateState>({ kind: "none" });
+  const [gateNow, setGateNow] = useState(Date.now());
+
   // Video context menu + toast
   const [videoMenu, setVideoMenu] = useState<VideoMenuTarget | null>(null);
   const [appToast, setAppToast] = useState<string | null>(null);
@@ -90,6 +117,12 @@ export const App: React.FC = () => {
     setAppToast(msg);
     window.setTimeout(() => setAppToast(null), 1900);
   }, []);
+
+  useEffect(() => {
+    if (linkGate.kind !== "cooling_off") return;
+    const id = window.setInterval(() => setGateNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [linkGate.kind]);
 
   // Lock down native browser behaviors inside Tauri window
   useEffect(() => {
@@ -222,16 +255,131 @@ export const App: React.FC = () => {
     [historyMap, pushToSessionHistory]
   );
 
-  const handleOpenDirectVideo = (videoId: string) => {
-    handlePlayVideo({
-      videoId,
-      title: `YouTube Video (${videoId})`,
-      channelName: "Direct Link",
-      channelId: "",
-      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-      publishedAt: "",
-      isShort: false,
-    });
+  const openChannelProfile = useCallback((channelId: string, name?: string) => {
+    if (!channelId) return;
+    if (activeVideoRef.current) {
+      setPlayerMinimized(true);
+    }
+    setSelectedChannelProfile({ channelId, name });
+    setTab("channels");
+  }, []);
+
+  // Direct Link Curation Gate (Video, Playlist, or Channel URL pasted in top bar)
+  const handleOpenLink = useCallback(
+    async (link: ParsedYouTubeLink) => {
+      if (link.type === "channel") {
+        openChannelProfile(link.query);
+        return;
+      }
+
+      if (link.type === "playlist") {
+        if (activeVideoRef.current) {
+          setPlayerMinimized(true);
+        }
+        setSelectedChannelProfile(null);
+        setPendingPlaylistId(link.playlistId);
+        setTab("playlists");
+        return;
+      }
+
+      // Video link: check if its channel is in curated active channels
+      setLinkGate({ kind: "checking" });
+      try {
+        const info = await bridge.resolveVideoStream(link.videoId);
+        const now = Date.now();
+        const match = channels.find(
+          (c) =>
+            info.channelId &&
+            c.channelId.toLowerCase() === info.channelId.toLowerCase()
+        );
+
+        if (match && match.activatesAt <= now) {
+          setLinkGate({ kind: "none" });
+          handlePlayVideo({
+            videoId: info.videoId,
+            title: info.title,
+            channelName: info.channelName,
+            channelId: info.channelId,
+            thumbnailUrl: info.thumbnailUrl,
+            publishedAt: "",
+            durationSeconds: Math.floor(info.durationSeconds || 0),
+            isShort: false,
+          });
+          return;
+        }
+
+        if (match && match.activatesAt > now) {
+          setGateNow(now);
+          setLinkGate({
+            kind: "cooling_off",
+            videoTitle: info.title,
+            channelName: match.name || info.channelName,
+            activatesAt: match.activatesAt,
+          });
+          return;
+        }
+
+        setLinkGate({
+          kind: "not_allowed",
+          videoTitle: info.title,
+          channelId: info.channelId,
+          channelName: info.channelName,
+          thumbnailUrl: info.thumbnailUrl,
+          adding: false,
+        });
+      } catch {
+        setLinkGate({
+          kind: "error",
+          message: "Could not load that video link. Check the URL and try again.",
+        });
+      }
+    },
+    [channels, handlePlayVideo, openChannelProfile]
+  );
+
+  const handleConfirmAddGatedChannel = () => {
+    if (linkGate.kind !== "not_allowed" || !linkGate.channelId) return;
+    const { channelId, channelName } = linkGate;
+
+    const exec = async () => {
+      setLinkGate((prev) =>
+        prev.kind === "not_allowed" ? { ...prev, adding: true } : prev
+      );
+      try {
+        let avatar: string | null = null;
+        let handle: string | null = null;
+        try {
+          const resolvedCh = await bridge.resolveChannel(channelId);
+          avatar = resolvedCh.thumbnailUrl ?? null;
+          handle = resolvedCh.handle ?? null;
+        } catch {
+          // proceed with basic metadata
+        }
+        await bridge.addChannel({
+          channelId,
+          name: channelName,
+          handle,
+          thumbnailUrl: avatar,
+          immediate: false,
+        });
+        await refreshChannels();
+        setLinkGate({ kind: "none" });
+        flashAppToast(`"${channelName}" added to cooling-off`);
+      } catch {
+        setLinkGate({
+          kind: "error",
+          message: "Failed to add channel. Please try again.",
+        });
+      }
+    };
+
+    if (settings.hasPassword) {
+      setUnlockError(null);
+      setUnlockPassword("");
+      setUnlockAction(() => exec);
+    } else {
+      void exec();
+    }
   };
 
   const handleAddToQueue = (video: VideoFeedItem, playNext = false) => {
@@ -289,15 +437,6 @@ export const App: React.FC = () => {
     setQueue([]);
   }, []);
 
-  const openChannelProfile = useCallback((channelId: string, name?: string) => {
-    if (!channelId) return;
-    if (activeVideoRef.current) {
-      setPlayerMinimized(true);
-    }
-    setSelectedChannelProfile({ channelId, name });
-    setTab("channels");
-  }, []);
-
   const openVideoContextMenu = useCallback((video: VideoFeedItem, e: React.MouseEvent) => {
     setVideoMenu({ video, x: e.clientX, y: e.clientY });
   }, []);
@@ -331,7 +470,7 @@ export const App: React.FC = () => {
           );
           setSettings(next);
         }}
-        onOpenDirectVideo={handleOpenDirectVideo}
+        onOpenLink={handleOpenLink}
       />
 
       {!settings.onboardingCompleted ? (
@@ -507,7 +646,7 @@ export const App: React.FC = () => {
                     </div>
                     <div style={{ fontSize: 12.5, maxWidth: 380 }}>
                       {activeChannels.length === 0
-                        ? "Add channels in the Channels tab, or paste any YouTube video URL in the top bar."
+                        ? "Add channels in the Channels tab, or paste a channel link in the top bar."
                         : "Click Refresh Feed to check for the latest uploads."}
                     </div>
                     <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
@@ -669,8 +808,14 @@ export const App: React.FC = () => {
               <PlaylistsView
                 youtubePlaylists={youtubePlaylists}
                 localPlaylists={localPlaylists}
+                hasPassword={settings.hasPassword}
                 initialPlaylistId={pendingPlaylistId}
                 onInitialPlaylistConsumed={() => setPendingPlaylistId(null)}
+                onRequireUnlock={(action) => {
+                  setUnlockError(null);
+                  setUnlockPassword("");
+                  setUnlockAction(() => action);
+                }}
                 onRefreshPlaylists={refreshPlaylists}
                 onPlayVideo={(v, nextQ) => handlePlayVideo(v, nextQ, false)}
                 onOpenVideoMenu={openVideoContextMenu}
@@ -908,6 +1053,103 @@ export const App: React.FC = () => {
       />
 
       {appToast && <div className="app-toast">{appToast}</div>}
+
+      {/* Direct Link Curation Gate Modal */}
+      {linkGate.kind !== "none" && (
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            if (linkGate.kind !== "checking") setLinkGate({ kind: "none" });
+          }}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            {linkGate.kind === "checking" && (
+              <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "6px 0" }}>
+                <Loader2 size={18} className="spin" />
+                <span style={{ fontSize: 13.5 }}>Checking video &amp; channel...</span>
+              </div>
+            )}
+
+            {linkGate.kind === "not_allowed" && (
+              <>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+                  <Lock size={15} /> Channel Not in Curated List
+                </div>
+                <div style={{ fontSize: 13, fontWeight: 500 }}>{linkGate.videoTitle}</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  <strong>{linkGate.channelName}</strong> is not in your approved channels. Add it
+                  to start the cooling-off period before watching.
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setLinkGate({ kind: "none" })}
+                  >
+                    Cancel
+                  </button>
+                  {linkGate.channelId && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={linkGate.adding}
+                      onClick={handleConfirmAddGatedChannel}
+                    >
+                      {linkGate.adding ? (
+                        <Loader2 size={13} className="spin" />
+                      ) : (
+                        <Plus size={13} />
+                      )}
+                      Add Channel
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+
+            {linkGate.kind === "cooling_off" && (
+              <>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+                  <Clock size={15} /> Channel Cooling Off
+                </div>
+                <div style={{ fontSize: 13, fontWeight: 500 }}>{linkGate.videoTitle}</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  <strong>{linkGate.channelName}</strong> is still in its cooling-off period and
+                  unlocks in{" "}
+                  <span className="mono">{formatCountdown(linkGate.activatesAt - gateNow)}</span>.
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setLinkGate({ kind: "none" })}
+                  >
+                    OK
+                  </button>
+                </div>
+              </>
+            )}
+
+            {linkGate.kind === "error" && (
+              <>
+                <div style={{ fontWeight: 600 }}>Couldn&apos;t Open Link</div>
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  {linkGate.message}
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setLinkGate({ kind: "none" })}
+                  >
+                    OK
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {unlockAction && (
         <div className="modal-overlay" onClick={() => setUnlockAction(null)}>

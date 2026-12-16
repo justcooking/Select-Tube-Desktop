@@ -116,6 +116,7 @@ export interface YouTubePlaylist {
   thumbnailUrl?: string | null;
   videoCount: number;
   addedAt: number;
+  activatesAt: number;
 }
 
 export interface ResolvedPlaylist {
@@ -157,6 +158,7 @@ export interface WatchHistoryItem {
 
 export interface AppSettings {
   onboardingCompleted: boolean;
+  firstSetupConsumed?: boolean;
   theme: "dark" | "light";
   hideShorts: boolean;
   defaultQuality: string;
@@ -190,3 +192,8 @@ export interface SleepTimerState {
   mode: "off" | "duration" | "end_of_video";
   endsAtMs: number | null;
 }
+
+export type ParsedYouTubeLink =
+  | { type: "video"; videoId: string }
+  | { type: "playlist"; playlistId: string }
+  | { type: "channel"; query: string };

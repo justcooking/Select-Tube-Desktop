@@ -329,6 +329,18 @@
   border-color: var(--accent);
 }
 
+.gating-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline-strong);
+  color: var(--text-primary);
+}
+
 /* ── Feed Grid & Channel Details ────────────────────────────────────────── */
 .video-grid {
   display: grid;

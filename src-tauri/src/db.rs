@@ -33,6 +33,8 @@ pub struct YouTubePlaylist {
     pub thumbnail_url: Option<String>,
     pub video_count: i64,
     pub added_at: i64,
+    #[serde(default)]
+    pub activates_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +76,7 @@ pub struct WatchHistoryItem {
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub onboarding_completed: bool,
+    pub first_setup_consumed: bool,
     pub theme: String, // "dark" | "light"
     pub hide_shorts: bool,
     pub default_quality: String, // "auto" | "1080" | "720" | "480" | "360"
@@ -86,6 +89,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             onboarding_completed: false,
+            first_setup_consumed: false,
             theme: "dark".to_string(),
             hide_shorts: true,
             default_quality: "1080".to_string(),
@@ -134,7 +138,8 @@ pub fn init_db(path: &Path) -> Result<Connection, String> {
             channel_name TEXT,
             thumbnail_url TEXT,
             video_count INTEGER NOT NULL DEFAULT 0,
-            added_at INTEGER NOT NULL
+            added_at INTEGER NOT NULL,
+            activates_at INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS local_playlists (
@@ -175,6 +180,12 @@ pub fn init_db(path: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| format!("Failed to initialize SQLite schema: {}", e))?;
 
+    // Non-destructive migration for existing databases lacking playlists.activates_at
+    let _ = conn.execute(
+        "ALTER TABLE playlists ADD COLUMN activates_at INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+
     Ok(conn)
 }
 
@@ -196,6 +207,16 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
         params![key, value],
     )
     .map_err(|e| format!("Failed to update setting {}: {}", key, e))?;
+
+    // Permanent anti-bypass latch: once onboarding completes, immediate activation is never re-armed
+    if key == "onboarding_completed" && value == "true" {
+        let _ = conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('first_setup_consumed', 'true')
+             ON CONFLICT(key) DO UPDATE SET value = 'true'",
+            [],
+        );
+    }
+
     Ok(())
 }
 
@@ -209,6 +230,12 @@ pub fn load_settings(conn: &Connection) -> AppSettings {
     let mut s = AppSettings::default();
     if let Some(v) = get_setting(conn, "onboarding_completed") {
         s.onboarding_completed = v == "true";
+    }
+    if let Some(v) = get_setting(conn, "first_setup_consumed") {
+        s.first_setup_consumed = v == "true";
+    }
+    if s.onboarding_completed {
+        s.first_setup_consumed = true;
     }
     if let Some(v) = get_setting(conn, "theme") {
         if v == "dark" || v == "light" {
@@ -278,7 +305,9 @@ pub fn add_channel(
 ) -> Result<Channel, String> {
     let settings = load_settings(conn);
     let now = now_ms();
-    let activates_at = if immediate || !settings.onboarding_completed {
+    // Anti-bypass: immediate activation is ONLY permitted before first_setup_consumed is latched
+    let allow_immediate = !settings.first_setup_consumed && (immediate || !settings.onboarding_completed);
+    let activates_at = if allow_immediate {
         now
     } else {
         now + settings.activation_delay_ms
@@ -330,7 +359,7 @@ pub fn remove_channel(conn: &Connection, channel_id: &str) -> Result<(), String>
 pub fn list_youtube_playlists(conn: &Connection) -> Result<Vec<YouTubePlaylist>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT playlist_id, name, channel_name, thumbnail_url, video_count, added_at
+            "SELECT playlist_id, name, channel_name, thumbnail_url, video_count, added_at, activates_at
              FROM playlists ORDER BY added_at DESC",
         )
         .map_err(|e| e.to_string())?;
@@ -343,6 +372,7 @@ pub fn list_youtube_playlists(conn: &Connection) -> Result<Vec<YouTubePlaylist>,
                 thumbnail_url: row.get(3)?,
                 video_count: row.get(4)?,
                 added_at: row.get(5)?,
+                activates_at: row.get(6)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -357,10 +387,17 @@ pub fn add_youtube_playlist(
     conn: &Connection,
     playlist: &YouTubePlaylist,
 ) -> Result<YouTubePlaylist, String> {
+    let settings = load_settings(conn);
     let now = now_ms();
+    let activates_at = if !settings.first_setup_consumed && !settings.onboarding_completed {
+        now
+    } else {
+        now + settings.activation_delay_ms
+    };
+
     conn.execute(
-        "INSERT INTO playlists (playlist_id, name, channel_name, thumbnail_url, video_count, added_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO playlists (playlist_id, name, channel_name, thumbnail_url, video_count, added_at, activates_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(playlist_id) DO UPDATE SET
             name = excluded.name,
             channel_name = COALESCE(excluded.channel_name, playlists.channel_name),
@@ -372,12 +409,14 @@ pub fn add_youtube_playlist(
             playlist.channel_name,
             playlist.thumbnail_url,
             playlist.video_count,
-            now
+            now,
+            activates_at
         ],
     )
     .map_err(|e| e.to_string())?;
     let mut saved = playlist.clone();
     saved.added_at = now;
+    saved.activates_at = activates_at;
     Ok(saved)
 }
 
@@ -423,7 +462,8 @@ pub fn create_local_playlist(conn: &Connection, name: &str) -> Result<LocalPlayl
         "INSERT INTO local_playlists (id, name, created_at) VALUES (?1, ?2, ?3)",
         params![id, name.trim(), now],
     )
-    .map_err(|e| e.to_string())?;\n    Ok(LocalPlaylist {
+    .map_err(|e| e.to_string())?;
+    Ok(LocalPlaylist {
         id,
         name: name.trim().to_string(),
         created_at: now,
@@ -620,15 +660,16 @@ pub fn import_backup(conn: &Connection, bundle: &BackupBundle) -> Result<(), Str
     }
     for pl in &bundle.playlists {
         conn.execute(
-            "INSERT OR IGNORE INTO playlists (playlist_id, name, channel_name, thumbnail_url, video_count, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO playlists (playlist_id, name, channel_name, thumbnail_url, video_count, added_at, activates_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 pl.playlist_id,
                 pl.name,
                 pl.channel_name,
                 pl.thumbnail_url,
                 pl.video_count,
-                pl.added_at
+                pl.added_at,
+                pl.activates_at
             ],
         )
         .map_err(|e| e.to_string())?;
