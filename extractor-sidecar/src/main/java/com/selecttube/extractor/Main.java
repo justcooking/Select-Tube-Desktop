@@ -811,7 +811,7 @@ public final class Main {
     private static String formatDescriptionText(Description desc) {
         if (desc == null || desc.content() == null || desc.content().isBlank()) return null;
         String text = desc.content();
-        if (desc.type() == Description.Type.HTML) {
+        if (desc.type() == Description.HTML) {
             text = text
                     .replaceAll("(?i)<br\\s*/?>", "\n")
                     .replaceAll("(?i)</p>", "\n\n")

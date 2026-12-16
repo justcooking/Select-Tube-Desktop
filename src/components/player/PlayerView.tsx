@@ -499,11 +499,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             bufferingGoal: 20,
             rebufferingGoal: 1.5,
             bufferBehind: 20,
+            // Prevent random-seek range fetches from prematurely timing out on slow CDN chunks
+            stallThreshold: 3,
+            stallSkip: 0.1,
             retryParameters: {
-              maxAttempts: 3,
-              baseDelay: 500,
-              backoffFactor: 2,
-              timeout: 15_000,
+              maxAttempts: 4,
+              baseDelay: 300,
+              backoffFactor: 1.8,
+              timeout: 25_000,
             },
           },
         });
@@ -726,7 +729,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       const a = audioRef.current;
       if (!v) return;
       const maxDur = v.duration || duration || 0;
-      const clamped = Math.min(maxDur, Math.max(0, seconds));
+      // Clamp 0.15s away from EOF so seeking near the end doesn't overshoot into an error/ended state
+      const safeMax = maxDur > 0.3 ? maxDur - 0.15 : maxDur;
+      const clamped = Math.min(safeMax, Math.max(0, seconds));
       v.currentTime = clamped;
       if (a && useLegacySplitAudio) {
         a.currentTime = clamped;
@@ -1264,8 +1269,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         syncPlay();
                       }
                     }}
-                    onError={() => {
+                    onError={(e) => {
                       if (!useDashMode) {
+                        const mediaErr = e.currentTarget.error;
+                        // Ignore user/seek aborts (code 1 = MEDIA_ERR_ABORTED)
+                        if (mediaErr && mediaErr.code === 1) return;
                         if (!triggerMidVideoRecoveryRef.current()) {
                           setError("Playback was interrupted. Click Retry to resume.");
                         }
@@ -1285,12 +1293,27 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         setBufferedTime(bufEnd);
                       }
                       const a = audioRef.current;
-                      if (a && useLegacySplitAudio && !v.paused) {
+                      if (a && useLegacySplitAudio && !v.paused && !v.seeking) {
                         const drift = Math.abs(a.currentTime - v.currentTime);
                         if (drift > 0.35) {
                           a.currentTime = v.currentTime;
                         }
-                        if (a.paused) {
+                        if (a.paused && a.readyState >= 2) {
+                          a.play().catch(() => {});
+                        }
+                      }
+                    }}
+                    onSeeking={() => {
+                      if (audioRef.current && useLegacySplitAudio) {
+                        audioRef.current.pause();
+                      }
+                    }}
+                    onSeeked={(e) => {
+                      const a = audioRef.current;
+                      const v = e.currentTarget;
+                      if (a && useLegacySplitAudio) {
+                        a.currentTime = v.currentTime;
+                        if (!v.paused) {
                           a.play().catch(() => {});
                         }
                       }
