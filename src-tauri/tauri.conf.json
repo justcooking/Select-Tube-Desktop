@@ -43,7 +43,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEzRUMzODlGRDE2ODc0NTMKUldSVGRHalJuempzbzZQQ3ZSN1RUbzNHSG83UFR5S0MwYzhjRlZvMSszbU9VZHZFbjEyQnRGdG0K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIwMTA1Q0RDNDhDQTdEMjAKUldRZ2ZjcEkzRndRc05tTThFYWMvbSs3RDY3d2hrWUFKZ2c0MlRKQWJhWU9yYWhBT3NjQWw2a0wK",
       "endpoints": [
         "https://github.com/justcooking/Select-Tube-Desktop/releases/latest/download/latest.json"
       ]
