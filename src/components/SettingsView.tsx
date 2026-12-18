@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Download, Lock, RefreshCw, Shield, Upload } from "lucide-react";
 import type { AppSettings, BackupBundle, Category, Channel, UpdateInfo } from "../types";
 import { bridge } from "../lib/bridge";
@@ -7,6 +7,8 @@ interface SettingsViewProps {
   settings: AppSettings;
   onSettingsUpdated: (next: AppSettings) => void;
   onDataRestored: () => Promise<void>;
+  focusCategoryManager: boolean;
+  onFeedRefresh: () => Promise<void>;
   categories: Category[];
   channels: Channel[];
   onCategoriesChanged: () => Promise<void>;
@@ -22,6 +24,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   onSettingsUpdated,
   onDataRestored,
+  focusCategoryManager,
+  onFeedRefresh,
   categories,
   channels,
   onCategoriesChanged,
@@ -34,6 +38,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newSubcategoryNames, setNewSubcategoryNames] = useState<Record<string, string>>({});
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [editedCategoryName, setEditedCategoryName] = useState("");
+  const [deleteConfirmationId, setDeleteConfirmationId] = useState<string | null>(null);
+  const categoryManagerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!focusCategoryManager || !settings.categorisationEnabled) return;
+    const frame = window.requestAnimationFrame(() =>
+      categoryManagerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+    );
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusCategoryManager, settings.categorisationEnabled]);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -80,27 +96,120 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const deleteCategory = async (category: Category) => {
-    if (!window.confirm(`Delete "${category.name}" and its subcategories? Assigned channels will become uncategorised.`)) {
-      return;
-    }
     try {
       await bridge.deleteCategory(category.id);
+      setDeleteConfirmationId(null);
       await onCategoriesChanged();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const renameCategory = async (category: Category) => {
-    const name = window.prompt("Rename category", category.name)?.trim();
-    if (!name || name === category.name) return;
+  const startRenameCategory = (category: Category) => {
+    setEditingCategoryId(category.id);
+    setEditedCategoryName(category.name);
+  };
+
+  const saveCategoryName = async (category: Category) => {
+    const name = editedCategoryName.trim();
+    if (!name || name === category.name) {
+      setEditingCategoryId(null);
+      return;
+    }
     try {
       await bridge.renameCategory(category.id, name);
+      setEditingCategoryId(null);
       await onCategoriesChanged();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const renderCategoryNameEditor = (category: Category) =>
+    editingCategoryId === category.id ? (
+      <form
+        className="category-inline-editor"
+        onClick={(event) => event.stopPropagation()}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void saveCategoryName(category);
+        }}
+      >
+        <input
+          autoFocus
+          className="input"
+          value={editedCategoryName}
+          onChange={(event) => setEditedCategoryName(event.target.value)}
+          aria-label={`Rename ${category.name}`}
+        />
+        <button type="submit" className="btn btn-sm" disabled={!editedCategoryName.trim()}>
+          Save
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => setEditingCategoryId(null)}
+        >
+          Cancel
+        </button>
+      </form>
+    ) : null;
+
+  const renderCategoryActions = (category: Category) =>
+    deleteConfirmationId === category.id ? (
+      <>
+        <span className="category-delete-confirmation">
+          Delete category{category.parentId ? "" : " and its subcategories"}? Assigned channels become uncategorised.
+        </span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void deleteCategory(category);
+          }}
+        >
+          Delete
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setDeleteConfirmationId(null);
+          }}
+        >
+          Cancel
+        </button>
+      </>
+    ) : (
+      <>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            startRenameCategory(category);
+          }}
+        >
+          Rename
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setDeleteConfirmationId(category.id);
+          }}
+        >
+          Delete
+        </button>
+      </>
+    );
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -261,8 +370,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             className={`btn btn-sm ${settings.categorisationEnabled ? "btn-primary" : ""}`}
             onClick={async () => {
-              const next = await bridge.setCategorisationEnabled(!settings.categorisationEnabled);
+              let next = await bridge.setCategorisationEnabled(!settings.categorisationEnabled);
+              if (!settings.categorisationEnabled) {
+                next = await bridge.setSelectedCategoryId(null);
+              }
               onSettingsUpdated(next);
+              await onFeedRefresh();
             }}
           >
             {settings.categorisationEnabled ? "Enabled" : "Disabled"}
@@ -271,7 +384,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {settings.categorisationEnabled && (
-        <div className="panel category-manager">
+        <div className="panel category-manager" ref={categoryManagerRef}>
           <div className="panel-title">Manage Categories</div>
           <form
             className="category-create-row"
@@ -297,14 +410,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               return (
                 <div className="category-manager-group" key={parent.id}>
                   <div className="category-manager-heading">
-                    <strong>{parent.name}</strong>
+                    {renderCategoryNameEditor(parent) ?? <strong>{parent.name}</strong>}
                     <div className="category-manager-actions">
-                      <button className="btn btn-ghost btn-sm" onClick={() => void renameCategory(parent)}>
-                        Rename
-                      </button>
-                      <button className="btn btn-ghost btn-sm" onClick={() => void deleteCategory(parent)}>
-                        Delete
-                      </button>
+                      {renderCategoryActions(parent)}
                     </div>
                   </div>
                   <form
@@ -334,59 +442,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </form>
                   {[parent, ...children].map((category) => (
-                    <details className="category-assignment" key={category.id}>
-                      <summary>
-                        {category.parentId ? `↳ ${category.name}` : "Assign channels"}
-                        {category.parentId && (
-                          <span className="category-manager-actions">
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                void renameCategory(category);
-                              }}
-                            >
-                              Rename
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                void deleteCategory(category);
-                              }}
-                            >
-                              Delete
-                            </button>
-                          </span>
-                        )}
-                      </summary>
-                      {channels.map((channel) => {
-                        const currentCategory = categories.find((item) => item.id === channel.categoryId);
-                        return (
-                          <label className="category-channel-row" key={channel.channelId}>
-                            <input
-                              type="checkbox"
-                              checked={channel.categoryId === category.id}
-                              onChange={async (event) => {
-                                await bridge.assignChannelCategory(
-                                  channel.channelId,
-                                  event.target.checked ? category.id : null
-                                );
-                                await onCategoriesChanged();
-                              }}
-                            />
-                            <span>{channel.name}</span>
-                            <span className="category-channel-current">
-                              {currentCategory ? `Currently: ${currentCategory.name}` : "Uncategorised"}
+                    <React.Fragment key={category.id}>
+                      {category.parentId && renderCategoryNameEditor(category)}
+                      <details className="category-assignment">
+                        <summary>
+                          {category.parentId ? `↳ ${category.name}` : "Assign channels"}
+                          {category.parentId && (
+                            <span className="category-manager-actions">
+                              {renderCategoryActions(category)}
                             </span>
-                          </label>
-                        );
-                      })}
-                    </details>
+                          )}
+                        </summary>
+                        {channels.map((channel) => {
+                          const currentCategory = categories.find((item) => item.id === channel.categoryId);
+                          return (
+                            <label className="category-channel-row" key={channel.channelId}>
+                              <input
+                                type="checkbox"
+                                checked={channel.categoryId === category.id}
+                                onChange={async (event) => {
+                                  await bridge.assignChannelCategory(
+                                    channel.channelId,
+                                    event.target.checked ? category.id : null
+                                  );
+                                  await onCategoriesChanged();
+                                }}
+                              />
+                              <span>{channel.name}</span>
+                              {channel.activatesAt > Date.now() && (
+                                <span className="mono category-pending-badge">Pending</span>
+                              )}
+                              <span className="category-channel-current">
+                                {currentCategory ? `Currently: ${currentCategory.name}` : "Uncategorised"}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </details>
+                    </React.Fragment>
                   ))}
                 </div>
               );

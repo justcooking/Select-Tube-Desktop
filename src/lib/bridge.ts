@@ -465,7 +465,7 @@ export const bridge = {
 
   async checkForUpdate(): Promise<UpdateInfo> {
     if (isTauri()) return invoke<UpdateInfo>("check_for_update");
-    return { available: false, currentVersion: "0.2.0", version: null, body: null };
+    return { available: false, currentVersion: "0.2.1", version: null, body: null };
   },
 
   async installUpdate(): Promise<void> {

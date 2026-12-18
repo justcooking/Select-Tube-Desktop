@@ -2,6 +2,53 @@ import type { Category, Channel, VideoFeedItem } from "../types";
 
 export const UNCATEGORISED_ID = "__uncategorised__";
 
+export type CategoryModeOption =
+  | { id: string; label: string; kind: "mode"; mode: string | null }
+  | { id: "manage"; label: string; kind: "manage" };
+
+export function getActiveChannels(channels: Channel[], now: number): Channel[] {
+  return channels.filter((channel) => channel.activatesAt <= now);
+}
+
+export function buildCategoryModeOptions(
+  categories: Category[],
+  uncategorisedCount: number
+): CategoryModeOption[] {
+  const options: CategoryModeOption[] = [
+    { id: "all", label: "All Channels", kind: "mode", mode: null },
+  ];
+  categories
+    .filter((category) => !category.parentId)
+    .forEach((parent) => {
+      options.push({
+        id: parent.id,
+        label: parent.name,
+        kind: "mode",
+        mode: parent.id,
+      });
+      categories
+        .filter((category) => category.parentId === parent.id)
+        .forEach((child) =>
+          options.push({
+            id: child.id,
+            label: `${parent.name} / ${child.name}`,
+            kind: "mode",
+            mode: child.id,
+          })
+        );
+    });
+  if (uncategorisedCount > 0) {
+    options.push({
+      id: UNCATEGORISED_ID,
+      label: "Uncategorised",
+      kind: "mode",
+      mode: UNCATEGORISED_ID,
+    });
+  }
+  options.push({ id: "manage", label: "Manage categories", kind: "manage" });
+  return options;
+}
+
 export function filterCategoryFeed(
   videos: VideoFeedItem[],
   channels: Channel[],
@@ -33,10 +80,10 @@ export function filterCategoryFeed(
           )
         );
       })
-      .map((channel) => channel.channelId)
+      .map((channel) => channel.channelId.trim())
   );
   return {
-    videos: videos.filter((video) => matchingChannelIds.has(video.channelId)),
+    videos: videos.filter((video) => matchingChannelIds.has(video.channelId.trim())),
     selectedCategoryId: selection,
   };
 }
