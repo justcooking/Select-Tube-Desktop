@@ -33,7 +33,13 @@ import type {
 } from "./types";
 import { bridge, isTauri } from "./lib/bridge";
 import { formatCountdown, formatPlayerTime, formatRelativeDate } from "./lib/format";
-import { filterCategoryFeed, UNCATEGORISED_ID } from "./lib/categoryFilter";
+import {
+  buildCategoryModeOptions,
+  filterCategoryFeed,
+  getActiveChannels,
+  UNCATEGORISED_ID,
+  type CategoryModeOption,
+} from "./lib/categoryFilter";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "./lib/prefetch";
 import { Titlebar } from "./components/Titlebar";
 import { OnboardingView } from "./components/OnboardingView";
@@ -63,10 +69,6 @@ type LinkGateState =
       activatesAt: number;
     }
   | { kind: "error"; message: string };
-
-type CategoryModeOption =
-  | { id: string; label: string; kind: "mode"; mode: string | null }
-  | { id: "manage"; label: string; kind: "manage" };
 
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
@@ -111,6 +113,9 @@ export const App: React.FC = () => {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
+  const [focusCategoryManager, setFocusCategoryManager] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const previousActiveChannelIds = useRef<string | null>(null);
 
   const [youtubePlaylists, setYoutubePlaylists] = useState<YouTubePlaylist[]>([]);
   const [localPlaylists, setLocalPlaylists] = useState<LocalPlaylist[]>([]);
@@ -272,34 +277,44 @@ export const App: React.FC = () => {
     return map;
   }, [history]);
 
-  const activeChannels = useMemo(
-    () => channels.filter((c) => c.activatesAt <= Date.now()),
-    [channels]
-  );
+  const activeChannels = useMemo(() => getActiveChannels(channels, now), [channels, now]);
 
   const pendingCount = channels.length - activeChannels.length;
-  const uncategorisedCount = channels.filter((channel) => !channel.categoryId).length;
-  const categoryModeOptions = useMemo<CategoryModeOption[]>(() => {
-    const options: CategoryModeOption[] = [
-      { id: "all", label: "All Channels", kind: "mode", mode: null },
-      ...categories.map((category) => ({
-        id: category.id,
-        label: category.parentId
-          ? `${categories.find((parent) => parent.id === category.parentId)?.name ?? ""} / ${category.name}`
-          : category.name,
-        kind: "mode" as const,
-        mode: category.id,
-      })),
-    ];
-    options.push({
-      id: UNCATEGORISED_ID,
-      label: "Uncategorised",
-      kind: "mode",
-      mode: UNCATEGORISED_ID,
-    });
-    options.push({ id: "manage", label: "Manage categories", kind: "manage" });
-    return options;
-  }, [categories, uncategorisedCount]);
+  const uncategorisedCount = activeChannels.filter((channel) => !channel.categoryId).length;
+  const activeChannelIds = activeChannels.map((channel) => channel.channelId.trim()).sort().join("\0");
+
+  useEffect(() => {
+    const nextActivation = channels
+      .map((channel) => channel.activatesAt)
+      .filter((activatesAt) => activatesAt > now)
+      .sort((a, b) => a - b)[0];
+    if (nextActivation === undefined) return;
+    const timer = window.setTimeout(
+      () => setNow(Date.now()),
+      Math.max(0, nextActivation - Date.now())
+    );
+    return () => window.clearTimeout(timer);
+  }, [channels, now]);
+
+  useEffect(() => {
+    if (booting) {
+      previousActiveChannelIds.current = activeChannelIds;
+      return;
+    }
+    if (previousActiveChannelIds.current === null) {
+      previousActiveChannelIds.current = activeChannelIds;
+      return;
+    }
+    if (previousActiveChannelIds.current !== activeChannelIds) {
+      previousActiveChannelIds.current = activeChannelIds;
+      void refreshFeed();
+    }
+  }, [activeChannelIds, booting, refreshFeed]);
+
+  const categoryModeOptions = useMemo(
+    () => buildCategoryModeOptions(categories, uncategorisedCount),
+    [categories, uncategorisedCount]
+  );
   const visibleCommandOptions = useMemo(
     () =>
       categoryModeOptions.filter((option) =>
@@ -344,7 +359,7 @@ export const App: React.FC = () => {
     if (settings.categorisationEnabled) {
       return filterCategoryFeed(
         feed,
-        channels,
+        activeChannels,
         categories,
         true,
         settings.selectedCategoryId
@@ -352,7 +367,7 @@ export const App: React.FC = () => {
     }
     if (selectedChannelId === "all") return feed;
     return feed.filter((v) => v.channelId === selectedChannelId);
-  }, [feed, selectedChannelId, settings.categorisationEnabled, settings.selectedCategoryId, channels, categories]);
+  }, [feed, selectedChannelId, settings.categorisationEnabled, settings.selectedCategoryId, activeChannels, categories]);
 
   const pushToSessionHistory = useCallback((prevVideo: VideoFeedItem | null, nextId: string) => {
     if (!prevVideo || prevVideo.videoId === nextId) return;
@@ -405,6 +420,7 @@ export const App: React.FC = () => {
     (option: CategoryModeOption) => {
       if (option.kind === "manage") {
         setSelectedChannelProfile(null);
+        setFocusCategoryManager(true);
         setTab("settings");
         setCommandPaletteOpen(false);
         setCommandQuery("");
@@ -773,6 +789,7 @@ export const App: React.FC = () => {
                 className={`nav-btn ${tab === "settings" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
+                  setFocusCategoryManager(false);
                   setTab("settings");
                 }}
               >
@@ -799,6 +816,7 @@ export const App: React.FC = () => {
                     className="sidebar-manage-link"
                     onClick={() => {
                       setSelectedChannelProfile(null);
+                      setFocusCategoryManager(true);
                       setTab("settings");
                     }}
                   >
@@ -813,7 +831,7 @@ export const App: React.FC = () => {
                       onClick={() => void selectCategoryMode(null)}
                     >
                       <span>All Channels</span>
-                      <span className="mono">{channels.length}</span>
+                      <span className="mono">{activeChannels.length}</span>
                     </button>
                     {categories
                       .filter((category) => !category.parentId)
@@ -822,7 +840,7 @@ export const App: React.FC = () => {
                           (category) => category.parentId === parent.id
                         );
                         const childIds = new Set(children.map((category) => category.id));
-                        const count = channels.filter(
+                        const count = activeChannels.filter(
                           (channel) =>
                             channel.categoryId === parent.id ||
                             Boolean(channel.categoryId && childIds.has(channel.categoryId))
@@ -863,7 +881,7 @@ export const App: React.FC = () => {
                                 >
                                   <span>{child.name}</span>
                                   <span className="mono">
-                                    {channels.filter((channel) => channel.categoryId === child.id).length}
+                                    {activeChannels.filter((channel) => channel.categoryId === child.id).length}
                                   </span>
                                 </button>
                               ))}
@@ -1038,9 +1056,20 @@ export const App: React.FC = () => {
                           Manage Channels
                         </button>
                       ) : (
-                        <button className="btn btn-primary" onClick={refreshFeed}>
-                          <RefreshCw size={14} /> Refresh Feed
-                        </button>
+                        <>
+                          <button className="btn btn-primary" onClick={refreshFeed}>
+                            <RefreshCw size={14} /> Refresh Feed
+                          </button>
+                          {settings.categorisationEnabled &&
+                            settings.selectedCategoryId !== null && (
+                              <button
+                                className="btn"
+                                onClick={() => void selectCategoryMode(null)}
+                              >
+                                Show All Channels
+                              </button>
+                            )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -1367,9 +1396,14 @@ export const App: React.FC = () => {
               <SettingsView
                 settings={settings}
                 onSettingsUpdated={setSettings}
+                focusCategoryManager={focusCategoryManager}
+                onFeedRefresh={refreshFeed}
                 categories={categories}
                 channels={channels}
-                onCategoriesChanged={refreshCategories}
+                onCategoriesChanged={async () => {
+                  await refreshCategories();
+                  await refreshFeed();
+                }}
                 onDataRestored={async () => {
                   await Promise.all([refreshCategories(), refreshPlaylists(), refreshFeed()]);
                 }}
