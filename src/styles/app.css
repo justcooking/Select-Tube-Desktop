@@ -1407,6 +1407,39 @@
 .category-manager-actions {
   display: inline-flex;
   gap: 3px;
+  align-items: center;
+}
+
+.category-manager {
+  scroll-margin-top: 16px;
+}
+
+.category-inline-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.category-inline-editor .input {
+  width: 180px;
+  min-width: 0;
+  padding: 5px 7px;
+  font-size: 12px;
+}
+
+.category-delete-confirmation {
+  max-width: 260px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.category-pending-badge {
+  padding: 2px 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  color: var(--text-muted);
+  font-size: 9px;
+  text-transform: uppercase;
 }
 
 .category-assignment {
