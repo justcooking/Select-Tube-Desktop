@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type {
   AppSettings,
+  Category,
   Channel,
   LocalPlaylist,
   NavTab,
@@ -32,6 +33,7 @@ import type {
 } from "./types";
 import { bridge, isTauri } from "./lib/bridge";
 import { formatCountdown, formatPlayerTime, formatRelativeDate } from "./lib/format";
+import { filterCategoryFeed, UNCATEGORISED_ID } from "./lib/categoryFilter";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "./lib/prefetch";
 import { Titlebar } from "./components/Titlebar";
 import { OnboardingView } from "./components/OnboardingView";
@@ -62,6 +64,10 @@ type LinkGateState =
     }
   | { kind: "error"; message: string };
 
+type CategoryModeOption =
+  | { id: string; label: string; kind: "mode"; mode: string | null }
+  | { id: "manage"; label: string; kind: "manage" };
+
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [settings, setSettings] = useState<AppSettings>({
@@ -73,6 +79,8 @@ export const App: React.FC = () => {
     activationDelayMs: 2 * 60 * 60 * 1000,
     hasPassword: false,
     defaultPlaybackSpeed: 1.0,
+    categorisationEnabled: false,
+    selectedCategoryId: null,
   });
   const [tab, setTab] = useState<NavTab>("feed");
   const [selectedChannelProfile, setSelectedChannelProfile] = useState<{
@@ -82,9 +90,27 @@ export const App: React.FC = () => {
   const [pendingPlaylistId, setPendingPlaylistId] = useState<string | null>(null);
 
   const [channels, setChannels] = useState<Channel[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [feed, setFeed] = useState<VideoFeedItem[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
   const [selectedChannelId, setSelectedChannelId] = useState<string>("all");
+  const [categorySectionCollapsed, setCategorySectionCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("selecttube_category_section_collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("selecttube_collapsed_categories") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState("");
+  const [commandIndex, setCommandIndex] = useState(0);
 
   const [youtubePlaylists, setYoutubePlaylists] = useState<YouTubePlaylist[]>([]);
   const [localPlaylists, setLocalPlaylists] = useState<LocalPlaylist[]>([]);
@@ -172,6 +198,17 @@ export const App: React.FC = () => {
     setChannels(list);
   }, []);
 
+  const refreshCategories = useCallback(async () => {
+    const [nextCategories, nextChannels, nextSettings] = await Promise.all([
+      bridge.listCategories(),
+      bridge.listChannels(),
+      bridge.getSettings(),
+    ]);
+    setCategories(nextCategories);
+    setChannels(nextChannels);
+    setSettings(nextSettings);
+  }, []);
+
   const refreshPlaylists = useCallback(async () => {
     const [yt, local] = await Promise.all([
       bridge.listYouTubePlaylists(),
@@ -201,15 +238,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     (async () => {
       try {
-        const [s, chs, ytPl, locPl, hist] = await Promise.all([
+        const [s, chs, cats, ytPl, locPl, hist] = await Promise.all([
           bridge.getSettings(),
           bridge.listChannels(),
+          bridge.listCategories(),
           bridge.listYouTubePlaylists(),
           bridge.listLocalPlaylists(),
           bridge.listWatchHistory(100),
         ]);
         setSettings(s);
         setChannels(chs);
+        setCategories(cats);
         setYoutubePlaylists(ytPl);
         setLocalPlaylists(locPl);
         setHistory(hist);
@@ -239,11 +278,81 @@ export const App: React.FC = () => {
   );
 
   const pendingCount = channels.length - activeChannels.length;
+  const uncategorisedCount = channels.filter((channel) => !channel.categoryId).length;
+  const categoryModeOptions = useMemo<CategoryModeOption[]>(() => {
+    const options: CategoryModeOption[] = [
+      { id: "all", label: "All Channels", kind: "mode", mode: null },
+      ...categories.map((category) => ({
+        id: category.id,
+        label: category.parentId
+          ? `${categories.find((parent) => parent.id === category.parentId)?.name ?? ""} / ${category.name}`
+          : category.name,
+        kind: "mode" as const,
+        mode: category.id,
+      })),
+    ];
+    options.push({
+      id: UNCATEGORISED_ID,
+      label: "Uncategorised",
+      kind: "mode",
+      mode: UNCATEGORISED_ID,
+    });
+    options.push({ id: "manage", label: "Manage categories", kind: "manage" });
+    return options;
+  }, [categories, uncategorisedCount]);
+  const visibleCommandOptions = useMemo(
+    () =>
+      categoryModeOptions.filter((option) =>
+        option.label.toLowerCase().includes(commandQuery.trim().toLowerCase())
+      ),
+    [categoryModeOptions, commandQuery]
+  );
+  const selectedCategory = categories.find(
+    (category) => category.id === settings.selectedCategoryId
+  );
+  const selectedCategoryParent = selectedCategory?.parentId
+    ? categories.find((category) => category.id === selectedCategory.parentId)
+    : null;
+  const categoryModeLabel =
+    settings.selectedCategoryId === UNCATEGORISED_ID
+      ? "UNCATEGORISED"
+      : selectedCategory
+        ? [selectedCategoryParent?.name, selectedCategory.name].filter(Boolean).join(" / ").toUpperCase()
+        : "ALL CHANNELS";
+  const selectedModeChannelCount = useMemo(() => {
+    if (settings.selectedCategoryId === null) return activeChannels.length;
+    if (settings.selectedCategoryId === UNCATEGORISED_ID) {
+      return activeChannels.filter((channel) => !channel.categoryId).length;
+    }
+    const category = categories.find((item) => item.id === settings.selectedCategoryId);
+    if (!category) return activeChannels.length;
+    const childIds = new Set(
+      category.parentId
+        ? []
+        : categories
+            .filter((child) => child.parentId === category.id)
+            .map((child) => child.id)
+    );
+    return activeChannels.filter(
+      (channel) =>
+        channel.categoryId === category.id ||
+        Boolean(channel.categoryId && childIds.has(channel.categoryId))
+    ).length;
+  }, [activeChannels, categories, settings.selectedCategoryId]);
 
   const filteredFeed = useMemo(() => {
+    if (settings.categorisationEnabled) {
+      return filterCategoryFeed(
+        feed,
+        channels,
+        categories,
+        true,
+        settings.selectedCategoryId
+      ).videos;
+    }
     if (selectedChannelId === "all") return feed;
     return feed.filter((v) => v.channelId === selectedChannelId);
-  }, [feed, selectedChannelId]);
+  }, [feed, selectedChannelId, settings.categorisationEnabled, settings.selectedCategoryId, channels, categories]);
 
   const pushToSessionHistory = useCallback((prevVideo: VideoFeedItem | null, nextId: string) => {
     if (!prevVideo || prevVideo.videoId === nextId) return;
@@ -281,6 +390,92 @@ export const App: React.FC = () => {
     setSelectedChannelProfile({ channelId, name });
     setTab("channels");
   }, []);
+
+  const selectCategoryMode = useCallback(async (categoryId: string | null) => {
+    const next = await bridge.setSelectedCategoryId(categoryId);
+    setSettings(next);
+    setSelectedChannelId("all");
+    setSelectedChannelProfile(null);
+    setTab("feed");
+    setCommandPaletteOpen(false);
+    setCommandQuery("");
+  }, []);
+
+  const runCategoryModeOption = useCallback(
+    (option: CategoryModeOption) => {
+      if (option.kind === "manage") {
+        setSelectedChannelProfile(null);
+        setTab("settings");
+        setCommandPaletteOpen(false);
+        setCommandQuery("");
+      } else {
+        void selectCategoryMode(option.mode);
+      }
+    },
+    [selectCategoryMode]
+  );
+
+  const commandInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (commandPaletteOpen) commandInputRef.current?.focus();
+  }, [commandPaletteOpen]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        settings.categorisationEnabled &&
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === "k"
+      ) {
+        event.preventDefault();
+        setCommandPaletteOpen(true);
+        setCommandQuery("");
+        setCommandIndex(0);
+        return;
+      }
+      if (!commandPaletteOpen) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setCommandPaletteOpen(false);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const direction = event.key === "ArrowDown" ? 1 : -1;
+        setCommandIndex((index) =>
+          visibleCommandOptions.length
+            ? (index + direction + visibleCommandOptions.length) % visibleCommandOptions.length
+            : 0
+        );
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        const option = visibleCommandOptions[commandIndex];
+        if (option) runCategoryModeOption(option);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    commandIndex,
+    commandPaletteOpen,
+    runCategoryModeOption,
+    settings.categorisationEnabled,
+    visibleCommandOptions,
+  ]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "selecttube_category_section_collapsed",
+        String(categorySectionCollapsed)
+      );
+      localStorage.setItem(
+        "selecttube_collapsed_categories",
+        JSON.stringify(collapsedCategories)
+      );
+    } catch {
+      // Ignore unavailable local storage.
+    }
+  }, [categorySectionCollapsed, collapsedCategories]);
 
   // Direct Link Curation Gate (Video, Playlist, or Channel URL pasted in top bar)
   const handleOpenLink = useCallback(
@@ -587,6 +782,109 @@ export const App: React.FC = () => {
               </button>
             </nav>
 
+            {settings.categorisationEnabled && (
+              <section className="sidebar-categories">
+                <div className="sidebar-category-heading">
+                  <button
+                    type="button"
+                    className="sidebar-category-title"
+                    onClick={() => setCategorySectionCollapsed((collapsed) => !collapsed)}
+                    aria-expanded={!categorySectionCollapsed}
+                  >
+                    <span>{categorySectionCollapsed ? "▸" : "▾"}</span>
+                    <span>CATEGORIES</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sidebar-manage-link"
+                    onClick={() => {
+                      setSelectedChannelProfile(null);
+                      setTab("settings");
+                    }}
+                  >
+                    Manage
+                  </button>
+                </div>
+                {!categorySectionCollapsed && (
+                  <div className="sidebar-category-list">
+                    <button
+                      type="button"
+                      className={`sidebar-category-row ${tab === "feed" && settings.selectedCategoryId === null ? "active" : ""}`}
+                      onClick={() => void selectCategoryMode(null)}
+                    >
+                      <span>All Channels</span>
+                      <span className="mono">{channels.length}</span>
+                    </button>
+                    {categories
+                      .filter((category) => !category.parentId)
+                      .map((parent) => {
+                        const children = categories.filter(
+                          (category) => category.parentId === parent.id
+                        );
+                        const childIds = new Set(children.map((category) => category.id));
+                        const count = channels.filter(
+                          (channel) =>
+                            channel.categoryId === parent.id ||
+                            Boolean(channel.categoryId && childIds.has(channel.categoryId))
+                        ).length;
+                        const expanded = !collapsedCategories[parent.id];
+                        return (
+                          <div key={parent.id}>
+                            <div className="sidebar-category-parent">
+                              <button
+                                type="button"
+                                className="sidebar-category-fold"
+                                onClick={() => {
+                                  setCollapsedCategories((state) => ({
+                                    ...state,
+                                    [parent.id]: !state[parent.id],
+                                  }));
+                                }}
+                                aria-label={`${expanded ? "Collapse" : "Expand"} ${parent.name}`}
+                              >
+                                {children.length ? (expanded ? "▾" : "▸") : ""}
+                              </button>
+                              <button
+                                type="button"
+                                className={`sidebar-category-row ${tab === "feed" && settings.selectedCategoryId === parent.id ? "active" : ""}`}
+                                onClick={() => void selectCategoryMode(parent.id)}
+                              >
+                                <span>{parent.name}</span>
+                                <span className="mono">{count}</span>
+                              </button>
+                            </div>
+                            {expanded &&
+                              children.map((child) => (
+                                <button
+                                  type="button"
+                                  key={child.id}
+                                  className={`sidebar-category-row sidebar-category-child ${tab === "feed" && settings.selectedCategoryId === child.id ? "active" : ""}`}
+                                  onClick={() => void selectCategoryMode(child.id)}
+                                >
+                                  <span>{child.name}</span>
+                                  <span className="mono">
+                                    {channels.filter((channel) => channel.categoryId === child.id).length}
+                                  </span>
+                                </button>
+                              ))}
+                          </div>
+                        );
+                      })}
+                    {uncategorisedCount > 0 && (
+                      <button
+                        type="button"
+                        className={`sidebar-category-row ${tab === "feed" && settings.selectedCategoryId === UNCATEGORISED_ID ? "active" : ""}`}
+                        onClick={() => void selectCategoryMode(UNCATEGORISED_ID)}
+                      >
+                        <span>Uncategorised</span>
+                        <span className="mono">{uncategorisedCount}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
             {pendingCount > 0 && (
               <div className="sidebar-footer">
                 <div className="status-dot-row">
@@ -651,11 +949,25 @@ export const App: React.FC = () => {
                   <div>
                     <h1 className="page-title">Subscription Feed</h1>
                     <p className="page-subtitle">
-                      Chronological uploads from your active channels only.
+                      {settings.categorisationEnabled
+                        ? `${categoryModeLabel} · Chronological uploads from matching channels`
+                        : "Chronological uploads from your active channels only."}
                     </p>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    {selectedChannelId !== "all" && (
+                    {settings.categorisationEnabled && (
+                      <button
+                        className="btn btn-sm category-shortcut"
+                        onClick={() => {
+                          setCommandQuery("");
+                          setCommandIndex(0);
+                          setCommandPaletteOpen(true);
+                        }}
+                      >
+                        Ctrl K
+                      </button>
+                    )}
+                    {!settings.categorisationEnabled && selectedChannelId !== "all" && (
                       <button
                         className="btn btn-sm"
                         onClick={() => {
@@ -677,7 +989,7 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
-                {activeChannels.length > 0 && (
+                {!settings.categorisationEnabled && activeChannels.length > 0 && (
                   <div className="pill-strip">
                     <button
                       className={`pill ${selectedChannelId === "all" ? "active" : ""}`}
@@ -705,13 +1017,19 @@ export const App: React.FC = () => {
                     <div style={{ fontSize: 14, fontWeight: 500, color: "var(--text-primary)" }}>
                       {activeChannels.length === 0
                         ? "No active channels yet"
+                        : settings.categorisationEnabled && selectedModeChannelCount === 0
+                        ? "No channels in this mode"
                         : feedLoading
                         ? "Loading feed..."
+                        : settings.categorisationEnabled
+                        ? "No videos in this mode"
                         : "Feed is empty"}
                     </div>
                     <div style={{ fontSize: 12.5, maxWidth: 380 }}>
                       {activeChannels.length === 0
                         ? "Add channels in the Channels tab, or paste a channel link in the top bar."
+                        : settings.categorisationEnabled && selectedModeChannelCount === 0
+                        ? "Assign channels to this category in Settings, or choose another mode."
                         : "Click Refresh Feed to check for the latest uploads."}
                     </div>
                     <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
@@ -831,6 +1149,8 @@ export const App: React.FC = () => {
                   channelId={selectedChannelProfile.channelId}
                   initialName={selectedChannelProfile.name}
                   channels={channels}
+                  categories={categories}
+                  categorisationEnabled={settings.categorisationEnabled}
                   hideShorts={settings.hideShorts}
                   hasPassword={settings.hasPassword}
                   onBack={() => setSelectedChannelProfile(null)}
@@ -855,6 +1175,8 @@ export const App: React.FC = () => {
               ) : (
                 <ChannelsView
                   channels={channels}
+                  categories={categories}
+                  categorisationEnabled={settings.categorisationEnabled}
                   hasPassword={settings.hasPassword}
                   onRequireUnlock={(action) => {
                     setUnlockError(null);
@@ -1045,8 +1367,11 @@ export const App: React.FC = () => {
               <SettingsView
                 settings={settings}
                 onSettingsUpdated={setSettings}
+                categories={categories}
+                channels={channels}
+                onCategoriesChanged={refreshCategories}
                 onDataRestored={async () => {
-                  await Promise.all([refreshChannels(), refreshPlaylists(), refreshFeed()]);
+                  await Promise.all([refreshCategories(), refreshPlaylists(), refreshFeed()]);
                 }}
               />
             )}
@@ -1212,6 +1537,57 @@ export const App: React.FC = () => {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {commandPaletteOpen && settings.categorisationEnabled && (
+        <div
+          className="modal-overlay command-palette-overlay"
+          onClick={() => setCommandPaletteOpen(false)}
+        >
+          <div
+            className="modal-card command-palette"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Switch feed mode"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <input
+              ref={commandInputRef}
+              className="input command-palette-input"
+              value={commandQuery}
+              onChange={(event) => {
+                setCommandQuery(event.target.value);
+                setCommandIndex(0);
+              }}
+              placeholder="Switch to a category or manage categories..."
+              aria-label="Search feed modes"
+            />
+            <div className="command-palette-options">
+              {visibleCommandOptions.length ? (
+                visibleCommandOptions.map((option, index) => (
+                  <button
+                    type="button"
+                    key={option.id}
+                    className={`command-palette-option ${index === commandIndex ? "active" : ""}`}
+                    onMouseEnter={() => setCommandIndex(index)}
+                    onClick={() => runCategoryModeOption(option)}
+                  >
+                    <span>{option.label}</span>
+                    {option.kind === "mode" &&
+                      option.mode === settings.selectedCategoryId && (
+                        <span className="mono command-palette-current">CURRENT</span>
+                      )}
+                  </button>
+                ))
+              ) : (
+                <div className="command-palette-empty">No matching modes</div>
+              )}
+            </div>
+            <div className="command-palette-hint mono">
+              ↑↓ Navigate <span>↵ Select</span> <span>ESC Close</span>
+            </div>
           </div>
         </div>
       )}

@@ -6,8 +6,8 @@ mod sidecar;
 mod youtube;
 
 use db::{
-    AppSettings, BackupBundle, Channel, LocalPlaylist, LocalPlaylistVideo, WatchHistoryItem,
-    YouTubePlaylist,
+    AppSettings, BackupBundle, Category, Channel, LocalPlaylist, LocalPlaylistVideo,
+    WatchHistoryItem, YouTubePlaylist,
 };
 use rusqlite::Connection;
 use sidecar::SidecarManager;
@@ -154,6 +154,78 @@ fn update_setting(
         apply_window_chrome(&window, &settings.theme);
     }
     Ok(settings)
+}
+
+#[tauri::command]
+fn get_categories(state: State<'_, AppState>) -> Result<Vec<Category>, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::list_categories(&conn)
+}
+
+#[tauri::command]
+fn create_category(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<Category, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::create_category(&conn, &name, parent_id.as_deref())
+}
+
+#[tauri::command]
+fn rename_category(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::rename_category(&conn, &id, &name)
+}
+
+#[tauri::command]
+fn delete_category(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::delete_category(&mut conn, &id)
+}
+
+#[tauri::command]
+fn assign_channel_category(
+    state: State<'_, AppState>,
+    channel_id: String,
+    category_id: Option<String>,
+) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::assign_channels_category(&mut conn, &[channel_id], category_id.as_deref())
+}
+
+#[tauri::command]
+fn assign_channels_category(
+    state: State<'_, AppState>,
+    channel_ids: Vec<String>,
+    category_id: Option<String>,
+) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::assign_channels_category(&mut conn, &channel_ids, category_id.as_deref())
+}
+
+#[tauri::command]
+fn set_categorisation_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::set_categorisation_enabled(&conn, enabled)?;
+    Ok(db::load_settings(&conn))
+}
+
+#[tauri::command]
+fn set_selected_category_id(
+    state: State<'_, AppState>,
+    category_id: Option<String>,
+) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    db::set_selected_category_id(&conn, category_id.as_deref())?;
+    Ok(db::load_settings(&conn))
 }
 
 #[tauri::command]
@@ -655,6 +727,14 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             update_setting,
+            get_categories,
+            create_category,
+            rename_category,
+            delete_category,
+            assign_channel_category,
+            assign_channels_category,
+            set_categorisation_enabled,
+            set_selected_category_id,
             set_lock_password,
             verify_lock_password,
             list_channels,

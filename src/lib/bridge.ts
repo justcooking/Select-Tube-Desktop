@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppSettings,
   BackupBundle,
+  Category,
   Channel,
   ChannelTabKey,
   ChannelTabPage,
@@ -41,6 +42,10 @@ function lsWrite<T>(key: string, value: T): void {
   }
 }
 
+function previewSettings(): AppSettings {
+  return { ...DEFAULT_SETTINGS, ...lsRead<Partial<AppSettings>>("settings", {}) };
+}
+
 const DEFAULT_SETTINGS: AppSettings = {
   onboardingCompleted: false,
   theme: "dark",
@@ -49,17 +54,19 @@ const DEFAULT_SETTINGS: AppSettings = {
   activationDelayMs: 2 * 60 * 60 * 1000,
   hasPassword: false,
   defaultPlaybackSpeed: 1.0,
+  categorisationEnabled: false,
+  selectedCategoryId: null,
 };
 
 export const bridge = {
   async getSettings(): Promise<AppSettings> {
     if (isTauri()) return invoke<AppSettings>("get_settings");
-    return lsRead<AppSettings>("settings", DEFAULT_SETTINGS);
+    return previewSettings();
   },
 
   async updateSetting(key: string, value: string): Promise<AppSettings> {
     if (isTauri()) return invoke<AppSettings>("update_setting", { key, value });
-    const current = lsRead<AppSettings>("settings", DEFAULT_SETTINGS);
+    const current = previewSettings();
     const updated: AppSettings = { ...current };
     if (key === "onboarding_completed") updated.onboardingCompleted = value === "true";
     if (key === "theme" && (value === "dark" || value === "light")) updated.theme = value;
@@ -80,7 +87,7 @@ export const bridge = {
       throw new Error("Current password is incorrect.");
     }
     lsWrite("pw_plain", newPassword || null);
-    const settings = lsRead<AppSettings>("settings", DEFAULT_SETTINGS);
+    const settings = previewSettings();
     settings.hasPassword = Boolean(newPassword);
     lsWrite("settings", settings);
     return settings;
@@ -97,6 +104,102 @@ export const bridge = {
     return lsRead<Channel[]>("channels", []);
   },
 
+  async listCategories(): Promise<Category[]> {
+    if (isTauri()) return invoke<Category[]>("get_categories");
+    return lsRead<Category[]>("categories", []);
+  },
+
+  async createCategory(name: string, parentId: string | null = null): Promise<Category> {
+    if (isTauri()) return invoke<Category>("create_category", { name, parentId });
+    const categories = lsRead<Category[]>("categories", []);
+    if (parentId && categories.find((category) => category.id === parentId)?.parentId) {
+      throw new Error("Subcategories cannot contain further subcategories.");
+    }
+    const siblings = categories.filter((category) => category.parentId === parentId);
+    const category: Category = {
+      id: crypto.randomUUID(),
+      name: name.trim(),
+      parentId,
+      sortOrder: siblings.length,
+      createdAt: Date.now(),
+    };
+    lsWrite("categories", [...categories, category]);
+    return category;
+  },
+
+  async renameCategory(id: string, name: string): Promise<void> {
+    if (isTauri()) return invoke<void>("rename_category", { id, name });
+    lsWrite(
+      "categories",
+      lsRead<Category[]>("categories", []).map((category) =>
+        category.id === id ? { ...category, name: name.trim() } : category
+      )
+    );
+  },
+
+  async deleteCategory(id: string): Promise<void> {
+    if (isTauri()) return invoke<void>("delete_category", { id });
+    const categories = lsRead<Category[]>("categories", []);
+    const ids = new Set([id, ...categories.filter((category) => category.parentId === id).map((category) => category.id)]);
+    lsWrite("categories", categories.filter((category) => !ids.has(category.id)));
+    lsWrite(
+      "channels",
+      lsRead<Channel[]>("channels", []).map((channel) =>
+        channel.categoryId && ids.has(channel.categoryId)
+          ? { ...channel, categoryId: null }
+          : channel
+      )
+    );
+    const settings = previewSettings();
+    if (settings.selectedCategoryId && ids.has(settings.selectedCategoryId)) {
+      settings.selectedCategoryId = null;
+      lsWrite("settings", settings);
+    }
+  },
+
+  async assignChannelCategory(channelId: string, categoryId: string | null): Promise<void> {
+    if (isTauri()) return invoke<void>("assign_channel_category", { channelId, categoryId });
+    const channels = lsRead<Channel[]>("channels", []);
+    lsWrite(
+      "channels",
+      channels.map((channel) =>
+        channel.channelId === channelId ? { ...channel, categoryId } : channel
+      )
+    );
+  },
+
+  async assignChannelsCategory(channelIds: string[], categoryId: string | null): Promise<void> {
+    if (isTauri()) return invoke<void>("assign_channels_category", { channelIds, categoryId });
+    const ids = new Set(channelIds);
+    const channels = lsRead<Channel[]>("channels", []);
+    lsWrite(
+      "channels",
+      channels.map((channel) =>
+        ids.has(channel.channelId) ? { ...channel, categoryId } : channel
+      )
+    );
+  },
+
+  async setCategorisationEnabled(enabled: boolean): Promise<AppSettings> {
+    if (isTauri()) return invoke<AppSettings>("set_categorisation_enabled", { enabled });
+    const settings = { ...previewSettings(), categorisationEnabled: enabled };
+    lsWrite("settings", settings);
+    return settings;
+  },
+
+  async setSelectedCategoryId(categoryId: string | null): Promise<AppSettings> {
+    if (isTauri()) return invoke<AppSettings>("set_selected_category_id", { categoryId });
+    const categories = lsRead<Category[]>("categories", []);
+    const selection =
+      categoryId === "__uncategorised__" ||
+      (categoryId !== null && categories.some((category) => category.id === categoryId))
+        ? categoryId
+        : null;
+    const settings = { ...previewSettings(), selectedCategoryId: selection };
+    lsWrite("settings", settings);
+    return settings;
+  },
+
   async addChannel(params: {
     channelId: string;
     name: string;
@@ -105,7 +208,7 @@ export const bridge = {
     immediate?: boolean;
   }): Promise<Channel> {
     if (isTauri()) return invoke<Channel>("add_channel", params);
-    const settings = lsRead<AppSettings>("settings", DEFAULT_SETTINGS);
+    const settings = previewSettings();
     const now = Date.now();
     const activatesAt =
       params.immediate || !settings.onboardingCompleted ? now : now + settings.activationDelayMs;
@@ -237,10 +340,14 @@ export const bridge = {
 
   async exportBackup(): Promise<BackupBundle> {
     if (isTauri()) return invoke<BackupBundle>("export_backup");
+    const settings = previewSettings();
     return {
-      version: 1,
+      version: 2,
       exportedAt: Date.now(),
       channels: lsRead<Channel[]>("channels", []),
+      categories: lsRead<Category[]>("categories", []),
+      categorisationEnabled: settings.categorisationEnabled,
+      selectedCategoryId: settings.selectedCategoryId,
       playlists: lsRead<YouTubePlaylist[]>("yt_playlists", []),
       localPlaylists: lsRead<LocalPlaylist[]>("local_playlists", []),
       localPlaylistVideos: lsRead<LocalPlaylistVideo[]>("local_playlist_videos", []),
@@ -250,6 +357,20 @@ export const bridge = {
   async importBackup(bundle: BackupBundle): Promise<void> {
     if (isTauri()) return invoke<void>("import_backup", { bundle });
     lsWrite("channels", bundle.channels ?? []);
+    if (bundle.categories) lsWrite("categories", bundle.categories);
+    if (bundle.version >= 2) {
+      const categories = lsRead<Category[]>("categories", []);
+      const selectedCategoryId = bundle.selectedCategoryId ?? null;
+      const validSelection =
+        selectedCategoryId === "__uncategorised__" ||
+        (selectedCategoryId !== null &&
+          categories.some((category) => category.id === selectedCategoryId));
+      lsWrite("settings", {
+        ...previewSettings(),
+        categorisationEnabled: bundle.categorisationEnabled ?? false,
+        selectedCategoryId: validSelection ? selectedCategoryId : null,
+      });
+    }
     lsWrite("yt_playlists", bundle.playlists ?? []);
     lsWrite("local_playlists", bundle.localPlaylists ?? []);
     lsWrite("local_playlist_videos", bundle.localPlaylistVideos ?? []);
@@ -344,7 +465,7 @@ export const bridge = {
 
   async checkForUpdate(): Promise<UpdateInfo> {
     if (isTauri()) return invoke<UpdateInfo>("check_for_update");
-    return { available: false, currentVersion: "0.1.0", version: null, body: null };
+    return { available: false, currentVersion: "0.2.0", version: null, body: null };
   },
 
   async installUpdate(): Promise<void> {
