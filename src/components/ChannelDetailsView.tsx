@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type {
   Channel,
+  Category,
   ChannelPlaylistSummary,
   ChannelTabKey,
   ResolvedChannel,
@@ -23,6 +24,7 @@ import type {
 import { bridge } from "../lib/bridge";
 import { formatCountdown, formatPlayerTime, formatRelativeDate } from "../lib/format";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
+import { CategorySelect } from "./CategorySelect";
 
 interface ChannelDetailsViewProps {
   channelId: string;
@@ -37,6 +39,8 @@ interface ChannelDetailsViewProps {
   onAddToQueue: (video: VideoFeedItem, playNext?: boolean) => void;
   onOpenVideoMenu: (video: VideoFeedItem, e: React.MouseEvent) => void;
   onOpenPlaylist?: (playlistId: string) => void;
+  categories: Category[];
+  categorisationEnabled: boolean;
 }
 
 function formatSubscriberCount(count?: number | null): string {
@@ -59,6 +63,8 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
   onAddToQueue,
   onOpenVideoMenu,
   onOpenPlaylist,
+  categories,
+  categorisationEnabled,
 }) => {
   const [now, setNow] = useState(Date.now());
   const [profile, setProfile] = useState<ResolvedChannel | null>(null);
@@ -250,6 +256,17 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {storedChannel && (
+                <CategorySelect
+                  categories={categories}
+                  value={storedChannel.categoryId ?? null}
+                  enabled={categorisationEnabled}
+                  onChange={async (categoryId) => {
+                    await bridge.assignChannelCategory(storedChannel.channelId, categoryId);
+                    await onChannelsChanged();
+                  }}
+                />
+              )}
               {isActive ? (
                 <>
                   <span className="pending-pill">

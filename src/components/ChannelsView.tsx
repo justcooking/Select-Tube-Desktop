@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Clock, ExternalLink, Loader2, Lock, Plus, Search, Trash2 } from "lucide-react";
-import type { Channel, ResolvedChannel } from "../types";
+import type { Category, Channel, ResolvedChannel } from "../types";
 import { bridge } from "../lib/bridge";
 import { formatCountdown } from "../lib/format";
+import { CategorySelect } from "./CategorySelect";
 
 interface ChannelsViewProps {
   channels: Channel[];
@@ -10,6 +11,8 @@ interface ChannelsViewProps {
   onRequireUnlock: (action: () => Promise<void>) => void;
   onChannelsChanged: () => Promise<void>;
   onOpenChannelDetails: (channelId: string, name?: string) => void;
+  categories: Category[];
+  categorisationEnabled: boolean;
 }
 
 const ChannelAvatar: React.FC<{ src?: string | null; name: string }> = ({ src, name }) => {
@@ -41,6 +44,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   onRequireUnlock,
   onChannelsChanged,
   onOpenChannelDetails,
+  categories,
+  categorisationEnabled,
 }) => {
   const [now, setNow] = useState(Date.now());
   const [query, setQuery] = useState("");
@@ -206,6 +211,15 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   </div>
                 </button>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <CategorySelect
+                    categories={categories}
+                    value={ch.categoryId ?? null}
+                    enabled={categorisationEnabled}
+                    onChange={async (categoryId) => {
+                      await bridge.assignChannelCategory(ch.channelId, categoryId);
+                      await onChannelsChanged();
+                    }}
+                  />
                   <span className="pending-pill mono">
                     <Clock size={12} /> {formatCountdown(ch.activatesAt - now)}
                   </span>
@@ -247,6 +261,15 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   </div>
                 </button>
                 <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <CategorySelect
+                    categories={categories}
+                    value={ch.categoryId ?? null}
+                    enabled={categorisationEnabled}
+                    onChange={async (categoryId) => {
+                      await bridge.assignChannelCategory(ch.channelId, categoryId);
+                      await onChannelsChanged();
+                    }}
+                  />
                   <button
                     className="btn btn-ghost btn-sm"
                     onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}

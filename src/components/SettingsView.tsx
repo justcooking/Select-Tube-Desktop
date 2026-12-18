@@ -1,12 +1,15 @@
 import React, { useState } from "react";
 import { Download, Lock, RefreshCw, Shield, Upload } from "lucide-react";
-import type { AppSettings, BackupBundle, UpdateInfo } from "../types";
+import type { AppSettings, BackupBundle, Category, Channel, UpdateInfo } from "../types";
 import { bridge } from "../lib/bridge";
 
 interface SettingsViewProps {
   settings: AppSettings;
   onSettingsUpdated: (next: AppSettings) => void;
   onDataRestored: () => Promise<void>;
+  categories: Category[];
+  channels: Channel[];
+  onCategoriesChanged: () => Promise<void>;
 }
 
 const DELAY_OPTIONS = [
@@ -19,6 +22,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   onSettingsUpdated,
   onDataRestored,
+  categories,
+  channels,
+  onCategoriesChanged,
 }) => {
   const [currentPw, setCurrentPw] = useState("");
   const [newPw, setNewPw] = useState("");
@@ -26,6 +32,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [newSubcategoryNames, setNewSubcategoryNames] = useState<Record<string, string>>({});
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -57,6 +65,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const update = async (key: string, value: string) => {
     const next = await bridge.updateSetting(key, value);
     onSettingsUpdated(next);
+  };
+
+  const createCategory = async (name: string, parentId: string | null = null) => {
+    try {
+      await bridge.createCategory(name, parentId);
+      setNewCategoryName("");
+      setNewSubcategoryNames((values) => ({ ...values, [parentId ?? "root"]: "" }));
+      await onCategoriesChanged();
+      setMessage(null);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const deleteCategory = async (category: Category) => {
+    if (!window.confirm(`Delete "${category.name}" and its subcategories? Assigned channels will become uncategorised.`)) {
+      return;
+    }
+    try {
+      await bridge.deleteCategory(category.id);
+      await onCategoriesChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const renameCategory = async (category: Category) => {
+    const name = window.prompt("Rename category", category.name)?.trim();
+    if (!name || name === category.name) return;
+    try {
+      await bridge.renameCategory(category.id, name);
+      await onCategoriesChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -205,6 +248,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </div>
+
+      <div className="panel">
+        <div className="panel-title">Channel Categorisation</div>
+        <div className="list-row">
+          <div>
+            <div style={{ fontSize: 13.5, fontWeight: 500 }}>Enable Channel Categorisation</div>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Organise channels into categories and filter your feed. Turning this off keeps your saved categories.
+            </div>
+          </div>
+          <button
+            className={`btn btn-sm ${settings.categorisationEnabled ? "btn-primary" : ""}`}
+            onClick={async () => {
+              const next = await bridge.setCategorisationEnabled(!settings.categorisationEnabled);
+              onSettingsUpdated(next);
+            }}
+          >
+            {settings.categorisationEnabled ? "Enabled" : "Disabled"}
+          </button>
+        </div>
+      </div>
+
+      {settings.categorisationEnabled && (
+        <div className="panel category-manager">
+          <div className="panel-title">Manage Categories</div>
+          <form
+            className="category-create-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void createCategory(newCategoryName);
+            }}
+          >
+            <input
+              className="input"
+              value={newCategoryName}
+              onChange={(event) => setNewCategoryName(event.target.value)}
+              placeholder="New top-level category"
+            />
+            <button type="submit" className="btn btn-sm" disabled={!newCategoryName.trim()}>
+              Add Category
+            </button>
+          </form>
+          {categories
+            .filter((category) => !category.parentId)
+            .map((parent) => {
+              const children = categories.filter((category) => category.parentId === parent.id);
+              return (
+                <div className="category-manager-group" key={parent.id}>
+                  <div className="category-manager-heading">
+                    <strong>{parent.name}</strong>
+                    <div className="category-manager-actions">
+                      <button className="btn btn-ghost btn-sm" onClick={() => void renameCategory(parent)}>
+                        Rename
+                      </button>
+                      <button className="btn btn-ghost btn-sm" onClick={() => void deleteCategory(parent)}>
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                  <form
+                    className="category-create-row"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void createCategory(newSubcategoryNames[parent.id] ?? "", parent.id);
+                    }}
+                  >
+                    <input
+                      className="input"
+                      value={newSubcategoryNames[parent.id] ?? ""}
+                      onChange={(event) =>
+                        setNewSubcategoryNames((values) => ({
+                          ...values,
+                          [parent.id]: event.target.value,
+                        }))
+                      }
+                      placeholder={`Add subcategory under ${parent.name}`}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-sm"
+                      disabled={!(newSubcategoryNames[parent.id] ?? "").trim()}
+                    >
+                      Add Subcategory
+                    </button>
+                  </form>
+                  {[parent, ...children].map((category) => (
+                    <details className="category-assignment" key={category.id}>
+                      <summary>
+                        {category.parentId ? `↳ ${category.name}` : "Assign channels"}
+                        {category.parentId && (
+                          <span className="category-manager-actions">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                void renameCategory(category);
+                              }}
+                            >
+                              Rename
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                void deleteCategory(category);
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </span>
+                        )}
+                      </summary>
+                      {channels.map((channel) => {
+                        const currentCategory = categories.find((item) => item.id === channel.categoryId);
+                        return (
+                          <label className="category-channel-row" key={channel.channelId}>
+                            <input
+                              type="checkbox"
+                              checked={channel.categoryId === category.id}
+                              onChange={async (event) => {
+                                await bridge.assignChannelCategory(
+                                  channel.channelId,
+                                  event.target.checked ? category.id : null
+                                );
+                                await onCategoriesChanged();
+                              }}
+                            />
+                            <span>{channel.name}</span>
+                            <span className="category-channel-current">
+                              {currentCategory ? `Currently: ${currentCategory.name}` : "Uncategorised"}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </details>
+                  ))}
+                </div>
+              );
+            })}
+          {categories.length === 0 && (
+            <div className="category-manager-empty">Create a category to start organising channels.</div>
+          )}
+        </div>
+      )}
 
       <div className="panel">
         <div className="panel-title">

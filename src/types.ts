@@ -5,6 +5,15 @@ export interface Channel {
   thumbnailUrl?: string | null;
   addedAt: number;
   activatesAt: number;
+  categoryId?: string | null;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  parentId: string | null;
+  sortOrder: number;
+  createdAt: number;
 }
 
 export interface ResolvedChannel {
@@ -165,6 +174,8 @@ export interface AppSettings {
   activationDelayMs: number;
   hasPassword: boolean;
   defaultPlaybackSpeed: number;
+  categorisationEnabled: boolean;
+  selectedCategoryId: string | null;
 }
 
 export interface YtDlpStatus {
@@ -181,6 +192,9 @@ export interface BackupBundle {
   version: number;
   exportedAt: number;
   channels: Channel[];
+  categories?: Category[];
+  categorisationEnabled?: boolean;
+  selectedCategoryId?: string | null;
   playlists: YouTubePlaylist[];
   localPlaylists: LocalPlaylist[];
   localPlaylistVideos: LocalPlaylistVideo[];
