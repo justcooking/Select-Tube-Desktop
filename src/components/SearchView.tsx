@@ -12,7 +12,9 @@ import {
 import type { Channel, VideoFeedItem, WatchHistoryItem } from "../types";
 import { bridge } from "../lib/bridge";
 import { formatPlayerTime, formatRelativeDate } from "../lib/format";
+import { calculateWatchProgress } from "../lib/watchProgress";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
+import { VideoThumbnailOverlay } from "./VideoThumbnailOverlay";
 
 interface SearchViewProps {
   activeChannels: Channel[];
@@ -277,10 +279,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <div className="video-grid">
             {results.map((item) => {
               const hist = historyMap.get(item.videoId);
-              const pct =
-                hist && hist.durationMs > 0
-                  ? Math.min(100, (hist.positionMs / hist.durationMs) * 100)
-                  : 0;
+              const progress = calculateWatchProgress(
+                hist?.positionMs ?? 0,
+                hist?.durationMs ?? 0
+              );
               return (
                 <div
                   key={item.videoId}
@@ -296,17 +298,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   onClick={() => onPlayVideo(item)}
                 >
                   <div className="thumb-wrap">
-                    <img src={item.thumbnailUrl} alt={item.title} loading="lazy" />
+                    <img
+                      src={item.thumbnailUrl}
+                      alt={item.title}
+                      loading="lazy"
+                      className={progress.isWatched ? "thumb-dimmed" : undefined}
+                    />
                     {item.durationSeconds ? (
                       <span className="thumb-badge mono">
                         {formatPlayerTime(item.durationSeconds)}
                       </span>
                     ) : null}
-                    {pct > 2 && (
-                      <div className="thumb-progress">
-                        <div className="thumb-progress-fill" style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
+                    <VideoThumbnailOverlay progress={progress} />
                   </div>
                   <div className="video-card-body">
                     <div className="video-card-title">{item.title}</div>

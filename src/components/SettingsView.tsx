@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Download, Lock, RefreshCw, Shield, Upload } from "lucide-react";
 import type { AppSettings, BackupBundle, Category, Channel, UpdateInfo } from "../types";
 import { bridge } from "../lib/bridge";
+import { parseUpdateNotes } from "./UpdateModal";
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -555,41 +556,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="panel">
         <div className="panel-title">App Updates</div>
         <div className="row-list">
-          <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>
-                {updateInfo?.available && updateInfo.version
-                  ? `Update available: v${updateInfo.version}`
-                  : "Automatic In-App Updates"}
+          <div className="list-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 500 }}>
+                  {updateInfo?.available && updateInfo.version
+                    ? `Update available: v${updateInfo.version}`
+                    : "Automatic In-App Updates"}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                  {updateInfo?.available
+                    ? "Download and install the signed update, then restart automatically."
+                    : "Check GitHub Releases for newer versions of SelectTube."}
+                </div>
               </div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                {updateInfo?.available
-                  ? "Download and install the signed update, then restart automatically."
-                  : "Check GitHub Releases for newer versions of SelectTube."}
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={handleCheckUpdate}
-                disabled={checkingUpdate || installingUpdate}
-              >
-                <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
-                {checkingUpdate ? "Checking..." : "Check for Updates"}
-              </button>
-              {updateInfo?.available && (
+              <div style={{ display: "flex", gap: 8 }}>
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={handleInstallUpdate}
-                  disabled={installingUpdate}
+                  className="btn btn-sm"
+                  onClick={handleCheckUpdate}
+                  disabled={checkingUpdate || installingUpdate}
                 >
-                  <Download size={13} />
-                  {installingUpdate ? "Installing..." : "Update & Restart"}
+                  <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
+                  {checkingUpdate ? "Checking..." : "Check for Updates"}
                 </button>
-              )}
+                {updateInfo?.available && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={handleInstallUpdate}
+                    disabled={installingUpdate}
+                  >
+                    <Download size={13} />
+                    {installingUpdate ? "Installing..." : "Update & Restart"}
+                  </button>
+                )}
+              </div>
             </div>
+            {updateInfo?.available && (
+              <ul
+                style={{
+                  margin: 0,
+                  padding: "10px 12px 10px 26px",
+                  borderRadius: 7,
+                  background: "var(--surface-2)",
+                  border: "1px solid var(--hairline)",
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                  color: "var(--text-secondary)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 5,
+                }}
+              >
+                {parseUpdateNotes(updateInfo.body).map((line, idx) => (
+                  <li key={idx}>{line}</li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       </div>

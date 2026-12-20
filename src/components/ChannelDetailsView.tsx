@@ -20,11 +20,14 @@ import type {
   ChannelTabKey,
   ResolvedChannel,
   VideoFeedItem,
+  WatchHistoryItem,
 } from "../types";
 import { bridge } from "../lib/bridge";
 import { formatCountdown, formatPlayerTime, formatRelativeDate } from "../lib/format";
+import { calculateWatchProgress } from "../lib/watchProgress";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
 import { CategorySelect } from "./CategorySelect";
+import { VideoThumbnailOverlay } from "./VideoThumbnailOverlay";
 
 interface ChannelDetailsViewProps {
   channelId: string;
@@ -41,6 +44,7 @@ interface ChannelDetailsViewProps {
   onOpenPlaylist?: (playlistId: string) => void;
   categories: Category[];
   categorisationEnabled: boolean;
+  historyMap?: Map<string, WatchHistoryItem>;
 }
 
 function formatSubscriberCount(count?: number | null): string {
@@ -65,6 +69,7 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
   onOpenPlaylist,
   categories,
   categorisationEnabled,
+  historyMap,
 }) => {
   const [now, setNow] = useState(Date.now());
   const [profile, setProfile] = useState<ResolvedChannel | null>(null);
@@ -423,14 +428,31 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                     onClick={() => onPlayVideo(item)}
                   >
                     <div className={tab === "shorts" ? "thumb-wrap short-thumb" : "thumb-wrap"}>
-                      <img src={item.thumbnailUrl} alt={item.title} loading="lazy" />
-                      {tab === "live" ? (
-                        <span className="thumb-badge mono">LIVE</span>
-                      ) : item.durationSeconds ? (
-                        <span className="thumb-badge mono">
-                          {formatPlayerTime(item.durationSeconds)}
-                        </span>
-                      ) : null}
+                      {(() => {
+                        const hist = historyMap?.get(item.videoId);
+                        const progress = calculateWatchProgress(
+                          hist?.positionMs ?? 0,
+                          hist?.durationMs ?? 0
+                        );
+                        return (
+                          <>
+                            <img
+                              src={item.thumbnailUrl}
+                              alt={item.title}
+                              loading="lazy"
+                              className={progress.isWatched ? "thumb-dimmed" : undefined}
+                            />
+                            {tab === "live" ? (
+                              <span className="thumb-badge mono">LIVE</span>
+                            ) : item.durationSeconds ? (
+                              <span className="thumb-badge mono">
+                                {formatPlayerTime(item.durationSeconds)}
+                              </span>
+                            ) : null}
+                            <VideoThumbnailOverlay progress={progress} />
+                          </>
+                        );
+                      })()}
                     </div>
                     <div className="video-card-body">
                       <div className="video-card-title">{item.title}</div>

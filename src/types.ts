@@ -53,6 +53,7 @@ export interface VideoFeedItem {
   textualDate?: string | null;
   durationSeconds?: number | null;
   isShort: boolean;
+  isLive?: boolean;
 }
 
 export interface VideoChapter {

@@ -1,0 +1,5 @@
+- Your feed now loads reliably across all your categories, with no more empty feed screens.
+- Latest uploads appear first (up to 2 per channel), followed by an endless shuffled mix as you scroll.
+- Every video thumbnail now shows a subtle progress bar—and finished videos get a WATCHED badge and start fresh when replayed.
+- Live streams are kept out of your regular video feed so it stays clean and focused.
+- New update popup explains what changed in plain language before you update.
