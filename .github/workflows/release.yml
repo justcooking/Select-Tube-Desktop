@@ -62,12 +62,20 @@ jobs:
             --output $jreDir
           if ($LASTEXITCODE -ne 0) { throw "jlink failed with exit code $LASTEXITCODE" }
 
-      - name: Read app version
+      - name: Read app version and release notes
         id: meta
         shell: pwsh
         run: |
           $ver = (Get-Content package.json | ConvertFrom-Json).version
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          if (Test-Path "RELEASE_NOTES.md") {
+            $notes = (Get-Content "RELEASE_NOTES.md" -Raw).Trim()
+          } else {
+            $notes = "Improvements, bug fixes, and a smoother viewing experience."
+          }
+          "notes<<EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $notes | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Build & publish Tauri Windows installers
         uses: tauri-apps/tauri-action@v0
@@ -78,6 +86,6 @@ jobs:
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
           releaseName: "SelectTube Desktop ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.meta.outputs.version) }}"
-          releaseBody: "Windows desktop installer (includes bundled NewPipeExtractor sidecar & JRE)."
+          releaseBody: ${{ steps.meta.outputs.notes }}
           releaseDraft: false
           prerelease: false

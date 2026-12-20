@@ -53,6 +53,7 @@ import { SettingsView } from "./components/SettingsView";
 import { PlayerView } from "./components/player/PlayerView";
 import { VideoContextMenu, type VideoMenuTarget } from "./components/VideoContextMenu";
 import { VideoThumbnailOverlay } from "./components/VideoThumbnailOverlay";
+import { UpdateModal } from "./components/UpdateModal";
 
 type LinkGateState =
   | { kind: "none" }
@@ -154,6 +155,7 @@ export const App: React.FC = () => {
   const [appToast, setAppToast] = useState<string | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   const activeVideoRef = useRef<VideoFeedItem | null>(null);
   activeVideoRef.current = activeVideo;
@@ -1023,53 +1025,6 @@ export const App: React.FC = () => {
           </aside>
 
           <main className="main-pane">
-            {availableUpdate?.available && (
-              <div
-                className="list-row"
-                style={{
-                  marginBottom: 16,
-                  padding: "10px 14px",
-                  borderRadius: 10,
-                  border: "1px solid var(--hairline-strong)",
-                  background: "var(--surface-2)",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>
-                    SelectTube v{availableUpdate.version} is available
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                    You are currently on v{availableUpdate.currentVersion}.
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={installingUpdate}
-                    onClick={async () => {
-                      setInstallingUpdate(true);
-                      try {
-                        await bridge.installUpdate();
-                      } catch {
-                        setInstallingUpdate(false);
-                        flashAppToast("Update failed — try again in Settings");
-                      }
-                    }}
-                  >
-                    {installingUpdate ? "Installing..." : "Update & Restart"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={installingUpdate}
-                    onClick={() => setAvailableUpdate(null)}
-                  >
-                    Later
-                  </button>
-                </div>
-              </div>
-            )}
             {tab === "feed" && (
               <div>
                 <div className="page-header">
@@ -1619,6 +1574,32 @@ export const App: React.FC = () => {
       />
 
       {appToast && <div className="app-toast">{appToast}</div>}
+
+      {availableUpdate?.available && (
+        <UpdateModal
+          update={availableUpdate}
+          installing={installingUpdate}
+          error={updateError}
+          onDismiss={() => {
+            setUpdateError(null);
+            setAvailableUpdate(null);
+          }}
+          onInstall={async () => {
+            setInstallingUpdate(true);
+            setUpdateError(null);
+            try {
+              await bridge.installUpdate();
+            } catch (err) {
+              setInstallingUpdate(false);
+              setUpdateError(
+                err instanceof Error
+                  ? err.message
+                  : "Update failed. Please try again in a moment."
+              );
+            }
+          }}
+        />
+      )}
 
       {/* Direct Link Curation Gate Modal */}
       {linkGate.kind !== "none" && (

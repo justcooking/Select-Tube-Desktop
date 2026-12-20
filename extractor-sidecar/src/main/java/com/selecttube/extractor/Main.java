@@ -110,7 +110,7 @@ public final class Main {
     );
 
     private record CachedAsset(String contentType, byte[] bytes) {}
-    private record TabPageCursor(ChannelTabExtractor extractor, Page nextPage, String channelId, String channelName) {}
+    private record TabPageCursor(ChannelTabExtractor extractor, Page nextPage, String channelId, String channelName, String tabKey) {}
 
     public static void main(String[] args) throws Exception {
         int requestedPort = 0;
@@ -259,7 +259,8 @@ public final class Main {
                         saved.extractor(),
                         nextPageData,
                         saved.channelId(),
-                        saved.channelName()
+                        saved.channelName(),
+                        saved.tabKey()
                 );
                 sendJson(ex, 200, payload);
                 return;
@@ -289,7 +290,8 @@ public final class Main {
                     tabExtractor,
                     initialPage,
                     trimmedId,
-                    fallbackName
+                    fallbackName,
+                    tabKey
             );
             sendJson(ex, 200, payload);
         } catch (Exception e) {
@@ -301,7 +303,8 @@ public final class Main {
             ChannelTabExtractor extractor,
             ListExtractor.InfoItemsPage<InfoItem> page,
             String channelId,
-            String fallbackChannelName
+            String fallbackChannelName,
+            String tabKey
     ) {
         List<Map<String, Object>> videos = new ArrayList<>();
         List<Map<String, Object>> playlists = new ArrayList<>();
@@ -311,7 +314,7 @@ public final class Main {
                 if (item instanceof StreamInfoItem streamItem) {
                     Map<String, Object> v = serializeStreamInfoItem(streamItem, channelId, fallbackChannelName);
                     if (v != null) {
-                        if (ChannelTabs.VIDEOS.equals(extractor.getTab()) && Boolean.TRUE.equals(v.get("isLive"))) {
+                        if (ChannelTabs.VIDEOS.equals(tabKey) && Boolean.TRUE.equals(v.get("isLive"))) {
                             continue;
                         }
                         videos.add(v);
@@ -345,7 +348,7 @@ public final class Main {
             nextCursor = UUID.randomUUID().toString();
             TAB_PAGE_CACHE.put(
                     nextCursor,
-                    new TabPageCursor(extractor, page.getNextPage(), channelId, fallbackChannelName)
+                    new TabPageCursor(extractor, page.getNextPage(), channelId, fallbackChannelName, tabKey)
             );
         }
 
