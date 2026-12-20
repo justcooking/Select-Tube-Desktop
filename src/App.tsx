@@ -41,6 +41,8 @@ import {
   type CategoryModeOption,
 } from "./lib/categoryFilter";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "./lib/prefetch";
+import { FeedPaginator, type ChannelFetchError } from "./lib/feedPaginator";
+import { calculateWatchProgress } from "./lib/watchProgress";
 import { Titlebar } from "./components/Titlebar";
 import { OnboardingView } from "./components/OnboardingView";
 import { SearchView } from "./components/SearchView";
@@ -50,6 +52,7 @@ import { PlaylistsView } from "./components/PlaylistsView";
 import { SettingsView } from "./components/SettingsView";
 import { PlayerView } from "./components/player/PlayerView";
 import { VideoContextMenu, type VideoMenuTarget } from "./components/VideoContextMenu";
+import { VideoThumbnailOverlay } from "./components/VideoThumbnailOverlay";
 
 type LinkGateState =
   | { kind: "none" }
@@ -95,7 +98,20 @@ export const App: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>([]);
   const [feed, setFeed] = useState<VideoFeedItem[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
+  const [feedLoadingMore, setFeedLoadingMore] = useState(false);
+  const [feedHasMore, setFeedHasMore] = useState(false);
+  const [feedErrors, setFeedErrors] = useState<ChannelFetchError[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState<string>("all");
+  const paginatorRef = useRef<FeedPaginator | null>(null);
+  if (!paginatorRef.current) {
+    paginatorRef.current = new FeedPaginator({
+      fetchPage: (channelId, cursor) =>
+        bridge.fetchChannelTab(channelId, "videos", cursor),
+    });
+  }
+  const feedSessionRef = useRef<number>(0);
+  const feedLoadingMoreRef = useRef<boolean>(false);
+  const feedSentinelRef = useRef<HTMLDivElement | null>(null);
   const [categorySectionCollapsed, setCategorySectionCollapsed] = useState(() => {
     try {
       return localStorage.getItem("selecttube_category_section_collapsed") === "true";
@@ -228,17 +244,124 @@ export const App: React.FC = () => {
     setHistory(items);
   }, []);
 
-  const refreshFeed = useCallback(async () => {
+  const activeChannels = useMemo(() => getActiveChannels(channels, now), [channels, now]);
+
+  const pendingCount = channels.length - activeChannels.length;
+  const uncategorisedCount = activeChannels.filter((channel) => !channel.categoryId).length;
+
+  const visibleFeedChannels = useMemo(() => {
+    if (settings.categorisationEnabled) {
+      return filterCategoryFeed(
+        activeChannels.map((channel) => ({
+          videoId: channel.channelId,
+          title: "",
+          channelName: channel.name,
+          channelId: channel.channelId,
+          thumbnailUrl: "",
+          publishedAt: "",
+          isShort: false,
+        })),
+        activeChannels,
+        categories,
+        true,
+        settings.selectedCategoryId
+      )
+        .videos.map((v) =>
+          activeChannels.find((c) => c.channelId.trim() === v.channelId.trim())
+        )
+        .filter((c): c is Channel => Boolean(c));
+    }
+    if (selectedChannelId === "all") return activeChannels;
+    return activeChannels.filter((c) => c.channelId === selectedChannelId);
+  }, [
+    activeChannels,
+    categories,
+    selectedChannelId,
+    settings.categorisationEnabled,
+    settings.selectedCategoryId,
+  ]);
+
+  const visibleFeedChannelKey = useMemo(
+    () =>
+      visibleFeedChannels
+        .map((c) => c.channelId.trim())
+        .sort()
+        .join("\0"),
+    [visibleFeedChannels]
+  );
+
+  const visibleFeedChannelsRef = useRef<Channel[]>(visibleFeedChannels);
+  visibleFeedChannelsRef.current = visibleFeedChannels;
+  const hideShortsRef = useRef<boolean>(settings.hideShorts);
+  hideShortsRef.current = settings.hideShorts;
+
+  const refreshFeed = useCallback(async (overrideChannels?: Channel[], overrideHideShorts?: boolean) => {
+    const paginator = paginatorRef.current!;
+    const targetChannels = overrideChannels ?? visibleFeedChannelsRef.current;
+    const hideShorts = overrideHideShorts ?? hideShortsRef.current;
+    const sessionId = paginator.reset(
+      targetChannels.map((c) => ({ channelId: c.channelId, name: c.name })),
+      hideShorts
+    );
+    feedSessionRef.current = sessionId;
+    feedLoadingMoreRef.current = false;
+    setFeedLoadingMore(false);
+    setFeedErrors([]);
+
+    if (targetChannels.length === 0) {
+      setFeed([]);
+      setFeedHasMore(false);
+      setFeedLoading(false);
+      return;
+    }
+
     setFeedLoading(true);
     try {
-      const items = await bridge.fetchAllFeeds();
-      setFeed(items);
-      const updatedChannels = await bridge.listChannels();
-      setChannels(updatedChannels);
+      const result = await paginator.loadInitial(sessionId);
+      if (result.stale) return;
+      setFeed(result.items);
+      setFeedHasMore(result.hasMore);
+      setFeedErrors(result.errors);
     } finally {
-      setFeedLoading(false);
+      if (feedSessionRef.current === sessionId) {
+        setFeedLoading(false);
+      }
     }
   }, []);
+
+  const loadMoreFeed = useCallback(async () => {
+    if (feedLoading || feedLoadingMoreRef.current || !feedHasMore) return;
+    const paginator = paginatorRef.current!;
+    const sessionId = feedSessionRef.current;
+    feedLoadingMoreRef.current = true;
+    setFeedLoadingMore(true);
+    try {
+      const result = await paginator.loadMore(sessionId);
+      if (result.stale) return;
+      if (result.items.length > 0) {
+        setFeed((prev) => {
+          const seen = new Set(prev.map((v) => v.videoId));
+          const merged = [...prev];
+          for (const item of result.items) {
+            if (!seen.has(item.videoId)) {
+              seen.add(item.videoId);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      }
+      setFeedHasMore(result.hasMore);
+      if (result.errors.length > 0) {
+        setFeedErrors((prev) => [...prev, ...result.errors]);
+      }
+    } finally {
+      if (feedSessionRef.current === sessionId) {
+        feedLoadingMoreRef.current = false;
+        setFeedLoadingMore(false);
+      }
+    }
+  }, [feedHasMore, feedLoading]);
 
   useEffect(() => {
     (async () => {
@@ -257,12 +380,6 @@ export const App: React.FC = () => {
         setYoutubePlaylists(ytPl);
         setLocalPlaylists(locPl);
         setHistory(hist);
-        if (s.onboardingCompleted && chs.length > 0) {
-          const items = await bridge.fetchAllFeeds();
-          setFeed(items);
-          const repairedChannels = await bridge.listChannels();
-          setChannels(repairedChannels);
-        }
       } finally {
         setBooting(false);
       }
@@ -277,12 +394,6 @@ export const App: React.FC = () => {
     return map;
   }, [history]);
 
-  const activeChannels = useMemo(() => getActiveChannels(channels, now), [channels, now]);
-
-  const pendingCount = channels.length - activeChannels.length;
-  const uncategorisedCount = activeChannels.filter((channel) => !channel.categoryId).length;
-  const activeChannelIds = activeChannels.map((channel) => channel.channelId.trim()).sort().join("\0");
-
   useEffect(() => {
     const nextActivation = channels
       .map((channel) => channel.activatesAt)
@@ -296,20 +407,31 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [channels, now]);
 
+  const feedScopeKey = `${settings.onboardingCompleted ? 1 : 0}\0${settings.categorisationEnabled ? 1 : 0}\0${settings.selectedCategoryId ?? ""}\0${settings.hideShorts ? 1 : 0}\0${visibleFeedChannelKey}`;
+
   useEffect(() => {
-    if (booting) {
-      previousActiveChannelIds.current = activeChannelIds;
-      return;
-    }
-    if (previousActiveChannelIds.current === null) {
-      previousActiveChannelIds.current = activeChannelIds;
-      return;
-    }
-    if (previousActiveChannelIds.current !== activeChannelIds) {
-      previousActiveChannelIds.current = activeChannelIds;
-      void refreshFeed();
-    }
-  }, [activeChannelIds, booting, refreshFeed]);
+    if (booting) return;
+    if (previousActiveChannelIds.current === feedScopeKey) return;
+    previousActiveChannelIds.current = feedScopeKey;
+    if (!settings.onboardingCompleted) return;
+    void refreshFeed();
+  }, [booting, feedScopeKey, refreshFeed, settings.onboardingCompleted]);
+
+  useEffect(() => {
+    if (tab !== "feed" || !feedHasMore || feedLoading) return;
+    const node = feedSentinelRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreFeed();
+        }
+      },
+      { rootMargin: "420px 0px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [feedHasMore, feedLoading, loadMoreFeed, tab, feed.length]);
 
   const categoryModeOptions = useMemo(
     () => buildCategoryModeOptions(categories, uncategorisedCount),
@@ -355,19 +477,7 @@ export const App: React.FC = () => {
     ).length;
   }, [activeChannels, categories, settings.selectedCategoryId]);
 
-  const filteredFeed = useMemo(() => {
-    if (settings.categorisationEnabled) {
-      return filterCategoryFeed(
-        feed,
-        activeChannels,
-        categories,
-        true,
-        settings.selectedCategoryId
-      ).videos;
-    }
-    if (selectedChannelId === "all") return feed;
-    return feed.filter((v) => v.channelId === selectedChannelId);
-  }, [feed, selectedChannelId, settings.categorisationEnabled, settings.selectedCategoryId, activeChannels, categories]);
+  const filteredFeed = feed;
 
   const pushToSessionHistory = useCallback((prevVideo: VideoFeedItem | null, nextId: string) => {
     if (!prevVideo || prevVideo.videoId === nextId) return;
@@ -382,10 +492,9 @@ export const App: React.FC = () => {
       cancelScheduledPrefetch();
       pushToSessionHistory(activeVideoRef.current, video.videoId);
       const hist = historyMap.get(video.videoId);
-      const resumeSec =
-        hist && hist.durationMs > 0 && hist.positionMs / hist.durationMs < 0.94
-          ? Math.floor(hist.positionMs / 1000)
-          : 0;
+      const resumeSec = hist
+        ? calculateWatchProgress(hist.positionMs, hist.durationMs).resumeSeconds
+        : 0;
       setInitialPositionSec(resumeSec);
       setStartAudioOnly(audioOnly);
       setActiveVideo(video);
@@ -968,8 +1077,10 @@ export const App: React.FC = () => {
                     <h1 className="page-title">Subscription Feed</h1>
                     <p className="page-subtitle">
                       {settings.categorisationEnabled
-                        ? `${categoryModeLabel} · Chronological uploads from matching channels`
-                        : "Chronological uploads from your active channels only."}
+                        ? `${categoryModeLabel} · Latest uploads & shuffled feed`
+                        : selectedChannelId === "all"
+                        ? "ALL CHANNELS · Latest uploads & shuffled feed"
+                        : `${activeChannels.find((c) => c.channelId === selectedChannelId)?.name ?? "CHANNEL"} · Latest uploads & shuffled feed`}
                     </p>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -998,7 +1109,7 @@ export const App: React.FC = () => {
                     )}
                     <button
                       className="btn"
-                      onClick={refreshFeed}
+                      onClick={() => void refreshFeed()}
                       disabled={feedLoading}
                     >
                       <RefreshCw size={14} className={feedLoading ? "spin" : ""} />
@@ -1006,6 +1117,18 @@ export const App: React.FC = () => {
                     </button>
                   </div>
                 </div>
+
+                {feedErrors.length > 0 && (
+                  <div className="error-banner" style={{ marginBottom: 14 }}>
+                    Could not load {feedErrors.length} channel
+                    {feedErrors.length === 1 ? "" : "s"}:{" "}
+                    {feedErrors
+                      .slice(0, 3)
+                      .map((e) => e.channelName)
+                      .join(", ")}
+                    {feedErrors.length > 3 ? ` +${feedErrors.length - 3} more` : ""}
+                  </div>
+                )}
 
                 {!settings.categorisationEnabled && activeChannels.length > 0 && (
                   <div className="pill-strip">
@@ -1057,7 +1180,7 @@ export const App: React.FC = () => {
                         </button>
                       ) : (
                         <>
-                          <button className="btn btn-primary" onClick={refreshFeed}>
+                          <button className="btn btn-primary" onClick={() => void refreshFeed()}>
                             <RefreshCw size={14} /> Refresh Feed
                           </button>
                           {settings.categorisationEnabled &&
@@ -1074,88 +1197,107 @@ export const App: React.FC = () => {
                     </div>
                   </div>
                 ) : (
-                  <div className="video-grid">
-                    {filteredFeed.map((item) => {
-                      const hist = historyMap.get(item.videoId);
-                      const pct =
-                        hist && hist.durationMs > 0
-                          ? Math.min(100, (hist.positionMs / hist.durationMs) * 100)
-                          : 0;
-                      return (
-                        <div
-                          key={item.videoId}
-                          className="video-card"
-                          role="button"
-                          tabIndex={0}
-                          onMouseEnter={() => scheduleVideoPrefetch(item.videoId)}
-                          onMouseLeave={cancelScheduledPrefetch}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            openVideoContextMenu(item, e);
-                          }}
-                          onClick={() => handlePlayVideo(item)}
-                        >
-                          <div className="thumb-wrap">
-                            <img src={item.thumbnailUrl} alt={item.title} loading="lazy" />
-                            {item.durationSeconds ? (
-                              <span className="thumb-badge mono">
-                                {formatPlayerTime(item.durationSeconds)}
-                              </span>
-                            ) : null}
-                            {pct > 2 && (
-                              <div className="thumb-progress">
-                                <div className="thumb-progress-fill" style={{ width: `${pct}%` }} />
-                              </div>
-                            )}
-                          </div>
-                          <div className="video-card-body">
-                            <div className="video-card-title">{item.title}</div>
-                            <div className="video-card-meta">
-                              <button
-                                type="button"
-                                className="channel-inline-link"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openChannelProfile(item.channelId, item.channelName);
-                                }}
-                              >
-                                {item.channelName}
-                                {item.publishedAt
-                                  ? ` · ${formatRelativeDate(item.publishedAt)}`
-                                  : ""}
-                              </button>
-                              <div
-                                className="video-card-actions"
-                                onClick={(e) => e.stopPropagation()}
-                              >
+                  <>
+                    <div className="video-grid">
+                      {filteredFeed.map((item) => {
+                        const hist = historyMap.get(item.videoId);
+                        const progress = calculateWatchProgress(
+                          hist?.positionMs ?? 0,
+                          hist?.durationMs ?? 0
+                        );
+                        return (
+                          <div
+                            key={item.videoId}
+                            className="video-card"
+                            role="button"
+                            tabIndex={0}
+                            onMouseEnter={() => scheduleVideoPrefetch(item.videoId)}
+                            onMouseLeave={cancelScheduledPrefetch}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              openVideoContextMenu(item, e);
+                            }}
+                            onClick={() => handlePlayVideo(item)}
+                          >
+                            <div className="thumb-wrap">
+                              <img
+                                src={item.thumbnailUrl}
+                                alt={item.title}
+                                loading="lazy"
+                                className={progress.isWatched ? "thumb-dimmed" : undefined}
+                              />
+                              {item.durationSeconds ? (
+                                <span className="thumb-badge mono">
+                                  {formatPlayerTime(item.durationSeconds)}
+                                </span>
+                              ) : null}
+                              <VideoThumbnailOverlay progress={progress} />
+                            </div>
+                            <div className="video-card-body">
+                              <div className="video-card-title">{item.title}</div>
+                              <div className="video-card-meta">
                                 <button
-                                  className="btn btn-ghost btn-sm"
-                                  title="Play Next"
-                                  onClick={() => handleAddToQueue(item, true)}
+                                  type="button"
+                                  className="channel-inline-link"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openChannelProfile(item.channelId, item.channelName);
+                                  }}
                                 >
-                                  <ListStart size={14} />
+                                  {item.channelName}
+                                  {item.textualDate
+                                    ? ` · ${item.textualDate}`
+                                    : item.publishedAt
+                                    ? ` · ${formatRelativeDate(item.publishedAt)}`
+                                    : ""}
                                 </button>
-                                <button
-                                  className="btn btn-ghost btn-sm"
-                                  title="Add to Queue"
-                                  onClick={() => handleAddToQueue(item, false)}
+                                <div
+                                  className="video-card-actions"
+                                  onClick={(e) => e.stopPropagation()}
                                 >
-                                  <ListPlus size={14} />
-                                </button>
-                                <button
-                                  className="btn btn-ghost btn-sm"
-                                  title="More options"
-                                  onClick={(e) => openVideoContextMenu(item, e)}
-                                >
-                                  <MoreVertical size={14} />
-                                </button>
+                                  <button
+                                    className="btn btn-ghost btn-sm"
+                                    title="Play Next"
+                                    onClick={() => handleAddToQueue(item, true)}
+                                  >
+                                    <ListStart size={14} />
+                                  </button>
+                                  <button
+                                    className="btn btn-ghost btn-sm"
+                                    title="Add to Queue"
+                                    onClick={() => handleAddToQueue(item, false)}
+                                  >
+                                    <ListPlus size={14} />
+                                  </button>
+                                  <button
+                                    className="btn btn-ghost btn-sm"
+                                    title="More options"
+                                    onClick={(e) => openVideoContextMenu(item, e)}
+                                  >
+                                    <MoreVertical size={14} />
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                    {feedHasMore && (
+                      <>
+                        <div ref={feedSentinelRef} className="feed-sentinel" />
+                        {feedLoadingMore && (
+                          <div className="feed-loading-more">
+                            <Loader2 size={14} className="spin" />
+                            <span>Loading more videos…</span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {!feedHasMore && !feedLoading && (
+                      <div className="feed-end-footer mono">END OF FEED</div>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -1182,6 +1324,7 @@ export const App: React.FC = () => {
                   categorisationEnabled={settings.categorisationEnabled}
                   hideShorts={settings.hideShorts}
                   hasPassword={settings.hasPassword}
+                  historyMap={historyMap}
                   onBack={() => setSelectedChannelProfile(null)}
                   onRequireUnlock={(action) => {
                     setUnlockError(null);
@@ -1235,6 +1378,7 @@ export const App: React.FC = () => {
                 onRefreshPlaylists={refreshPlaylists}
                 onPlayVideo={(v, nextQ) => handlePlayVideo(v, nextQ, false)}
                 onOpenVideoMenu={openVideoContextMenu}
+                historyMap={historyMap}
               />
             )}
 
@@ -1268,9 +1412,8 @@ export const App: React.FC = () => {
                 ) : (
                   <div className="row-list">
                     {history.map((h) => {
-                      const pct =
-                        h.durationMs > 0 ? Math.min(100, (h.positionMs / h.durationMs) * 100) : 0;
-                      const showResumeBadge = h.positionMs > 5000 && pct < 94;
+                      const progress = calculateWatchProgress(h.positionMs, h.durationMs);
+                      const showResumeBadge = h.positionMs > 5000 && !progress.isWatched;
                       const asVideo: VideoFeedItem = {
                         videoId: h.videoId,
                         title: h.title,
@@ -1316,6 +1459,7 @@ export const App: React.FC = () => {
                               <img
                                 src={h.thumbnailUrl}
                                 alt={h.title}
+                                className={progress.isWatched ? "thumb-dimmed" : undefined}
                                 style={{ width: "100%", height: "100%", objectFit: "cover" }}
                               />
                               {h.durationMs > 0 && (
@@ -1326,9 +1470,7 @@ export const App: React.FC = () => {
                                   {formatPlayerTime(h.durationMs / 1000)}
                                 </span>
                               )}
-                              <div className="thumb-progress">
-                                <div className="thumb-progress-fill" style={{ width: `${pct}%` }} />
-                              </div>
+                              <VideoThumbnailOverlay progress={progress} />
                             </div>
                             <div style={{ minWidth: 0, flex: 1 }}>
                               <div

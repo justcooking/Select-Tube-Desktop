@@ -32,6 +32,7 @@ import org.schabi.newpipe.extractor.stream.Description;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamSegment;
+import org.schabi.newpipe.extractor.stream.StreamType;
 import org.schabi.newpipe.extractor.stream.SubtitlesStream;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 
@@ -100,10 +101,10 @@ public final class Main {
     );
 
     private static final Map<String, TabPageCursor> TAB_PAGE_CACHE = Collections.synchronizedMap(
-            new LinkedHashMap<>(64, 0.75f, true) {
+            new LinkedHashMap<>(256, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, TabPageCursor> eldest) {
-                    return size() > 64;
+                    return size() > 256;
                 }
             }
     );
@@ -309,7 +310,12 @@ public final class Main {
             for (InfoItem item : page.getItems()) {
                 if (item instanceof StreamInfoItem streamItem) {
                     Map<String, Object> v = serializeStreamInfoItem(streamItem, channelId, fallbackChannelName);
-                    if (v != null) videos.add(v);
+                    if (v != null) {
+                        if (ChannelTabs.VIDEOS.equals(extractor.getTab()) && Boolean.TRUE.equals(v.get("isLive"))) {
+                            continue;
+                        }
+                        videos.add(v);
+                    }
                 } else if (item instanceof PlaylistInfoItem plItem) {
                     String plUrl = plItem.getUrl() != null ? plItem.getUrl() : "";
                     String plId = extractPlaylistId(plUrl);
@@ -387,6 +393,10 @@ public final class Main {
             thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
         }
 
+        StreamType streamType = streamItem.getStreamType();
+        boolean isLive = streamType == StreamType.LIVE_STREAM
+                || streamType == StreamType.AUDIO_LIVE_STREAM;
+
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("videoId", vid);
         v.put("title", streamItem.getName() != null ? streamItem.getName() : "Untitled");
@@ -398,6 +408,7 @@ public final class Main {
         v.put("textualDate", textualDate);
         v.put("durationSeconds", dur > 0 ? dur : null);
         v.put("isShort", streamItem.isShortFormContent());
+        v.put("isLive", isLive);
         return v;
     }
 

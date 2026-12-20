@@ -15,11 +15,14 @@ import type {
   LocalPlaylistVideo,
   ResolvedPlaylist,
   VideoFeedItem,
+  WatchHistoryItem,
   YouTubePlaylist,
 } from "../types";
 import { bridge } from "../lib/bridge";
 import { formatCountdown, formatPlayerTime } from "../lib/format";
+import { calculateWatchProgress } from "../lib/watchProgress";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
+import { VideoThumbnailOverlay } from "./VideoThumbnailOverlay";
 
 interface PlaylistsViewProps {
   youtubePlaylists: YouTubePlaylist[];
@@ -31,6 +34,7 @@ interface PlaylistsViewProps {
   onRefreshPlaylists: () => Promise<void>;
   onPlayVideo: (video: VideoFeedItem, nextQueue?: VideoFeedItem[]) => void;
   onOpenVideoMenu: (video: VideoFeedItem, e: React.MouseEvent) => void;
+  historyMap?: Map<string, WatchHistoryItem>;
 }
 
 export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
@@ -43,6 +47,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   onRefreshPlaylists,
   onPlayVideo,
   onOpenVideoMenu,
+  historyMap,
 }) => {
   const [now, setNow] = useState(Date.now());
   const [ytInput, setYtInput] = useState("");
@@ -424,11 +429,34 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                     onMouseLeave={cancelScheduledPrefetch}
                     onClick={() => handleTrackPlay(v, videos.slice(idx + 1))}
                   >
-                    <img
-                      src={v.thumbnailUrl}
-                      alt={v.title}
-                      style={{ width: 88, height: 50, borderRadius: 5, objectFit: "cover" }}
-                    />
+                    {(() => {
+                      const hist = historyMap?.get(v.videoId);
+                      const progress = calculateWatchProgress(
+                        hist?.positionMs ?? 0,
+                        hist?.durationMs ?? 0
+                      );
+                      return (
+                        <div
+                          style={{
+                            position: "relative",
+                            width: 88,
+                            height: 50,
+                            borderRadius: 5,
+                            overflow: "hidden",
+                            flexShrink: 0,
+                            background: "var(--surface-2)",
+                          }}
+                        >
+                          <img
+                            src={v.thumbnailUrl}
+                            alt={v.title}
+                            className={progress.isWatched ? "thumb-dimmed" : undefined}
+                            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                          />
+                          <VideoThumbnailOverlay progress={progress} />
+                        </div>
+                      );
+                    })()}
                     <div style={{ minWidth: 0 }}>
                       <div
                         style={{
