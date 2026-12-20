@@ -44,4 +44,8 @@ npm run tauri dev
 npm run tauri build
 ```
 
-Built by [Nejad Ihsan](https://nejadihsan.me).
+Built by [Nejad Ihsan](https://nejadihsan.me). See [`ANTIGRAVITY_HANDOFF.md`](./ANTIGRAVITY_HANDOFF.md) for testing and polishing notes.
+
+## Code Signing
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

@@ -1,6 +1,6 @@
 [package]
 name = "select-tube-desktop"
-version = "0.2.1"
+version = "0.3.0"
 description = "Distraction-free Windows desktop YouTube client"
 authors = ["Nejad Ihsan A N"]
 edition = "2021"

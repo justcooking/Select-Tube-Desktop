@@ -40,6 +40,8 @@ pub struct VideoFeedItem {
     pub textual_date: Option<String>,
     pub duration_seconds: Option<i64>,
     pub is_short: bool,
+    #[serde(default)]
+    pub is_live: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -356,6 +358,7 @@ pub async fn fetch_channel_rss(
             textual_date: None,
             duration_seconds: None,
             is_short,
+            is_live: false,
         });
     }
 
@@ -973,6 +976,7 @@ async fn resolve_playlist_yt_dlp(trimmed: &str) -> Result<ResolvedPlaylist, Stri
                 textual_date: None,
                 duration_seconds,
                 is_short: false,
+                is_live: false,
             });
         }
     }
