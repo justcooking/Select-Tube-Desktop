@@ -64,10 +64,19 @@ export const PlaybackSpeedDial: React.FC<PlaybackSpeedDialProps> = ({ speed, onC
           justifyContent: "space-between",
         }}
       >
-        <span style={{ fontSize: 11, letterSpacing: "0.1em", textTransform: "uppercase", color: "#a1a1aa" }}>
+        <span
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            letterSpacing: "0.1em",
+            textTransform: "uppercase",
+            color: "#a1a1aa",
+          }}
+        >
           Playback Speed
         </span>
         <button
+          type="button"
           className="ctrl-btn"
           style={{ height: 24, fontSize: 11 }}
           onClick={() => onChange(1.0)}
@@ -77,7 +86,7 @@ export const PlaybackSpeedDial: React.FC<PlaybackSpeedDialProps> = ({ speed, onC
         </button>
       </div>
 
-      {/* Hardware-style rotary detent dial */}
+      {/* Hardware-style Matte Glass rotary detent dial */}
       <svg
         viewBox="0 0 200 132"
         width={200}
@@ -87,6 +96,14 @@ export const PlaybackSpeedDial: React.FC<PlaybackSpeedDialProps> = ({ speed, onC
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
       >
+        <defs>
+          <radialGradient id="dialKnobGrad" cx="35%" cy="25%" r="75%">
+            <stop offset="0%" stopColor="#2a2a30" />
+            <stop offset="65%" stopColor="#17171b" />
+            <stop offset="100%" stopColor="#0f0f12" />
+          </radialGradient>
+        </defs>
+
         {ticks.map((t, i) => {
           const rad = ((t.angle - 90) * Math.PI) / 180;
           const rOuter = 82;
@@ -102,24 +119,47 @@ export const PlaybackSpeedDial: React.FC<PlaybackSpeedDialProps> = ({ speed, onC
               y1={y1}
               x2={x2}
               y2={y2}
-              stroke={t.active ? "#ededed" : "rgba(255,255,255,0.18)"}
+              stroke={t.active ? "#f4f4f6" : "rgba(255,255,255,0.18)"}
               strokeWidth={t.isMajor ? 2 : 1.2}
               strokeLinecap="round"
             />
           );
         })}
 
-        {/* Machined center knob */}
-        <circle cx={100} cy={104} r={48} fill="#18181b" stroke="rgba(255,255,255,0.16)" strokeWidth={1.5} />
+        {/* Machined center knob with specular rim */}
+        <circle
+          cx={100}
+          cy={104}
+          r={48}
+          fill="url(#dialKnobGrad)"
+          stroke="rgba(255,255,255,0.2)"
+          strokeWidth={1.5}
+        />
+        <circle
+          cx={100}
+          cy={104}
+          r={44}
+          fill="none"
+          stroke="rgba(255,255,255,0.06)"
+          strokeWidth={1}
+        />
         <g transform={`rotate(${currentAngle} 100 104)`}>
-          <line x1={100} y1={62} x2={100} y2={76} stroke="#ffffff" strokeWidth={2.5} strokeLinecap="round" />
+          <line
+            x1={100}
+            y1={62}
+            x2={100}
+            y2={76}
+            stroke="#ffffff"
+            strokeWidth={2.5}
+            strokeLinecap="round"
+          />
         </g>
 
         <text
           x={100}
           y={109}
           textAnchor="middle"
-          fill="#ededed"
+          fill="#f4f4f6"
           fontSize={20}
           fontWeight={600}
           className="mono"
@@ -130,6 +170,7 @@ export const PlaybackSpeedDial: React.FC<PlaybackSpeedDialProps> = ({ speed, onC
 
       <div style={{ display: "flex", alignItems: "center", gap: 8, width: "100%" }}>
         <button
+          type="button"
           className="btn btn-sm"
           style={{ flex: 1 }}
           onClick={() => onChange(clampSpeed(speed - STEP))}
@@ -137,6 +178,7 @@ export const PlaybackSpeedDial: React.FC<PlaybackSpeedDialProps> = ({ speed, onC
           <Minus size={13} /> 0.05
         </button>
         <button
+          type="button"
           className="btn btn-sm"
           style={{ flex: 1 }}
           onClick={() => onChange(clampSpeed(speed + STEP))}
@@ -148,6 +190,7 @@ export const PlaybackSpeedDial: React.FC<PlaybackSpeedDialProps> = ({ speed, onC
       <div className="speed-presets">
         {PRESETS.map((p) => (
           <button
+            type="button"
             key={p}
             className={`speed-chip mono ${Math.abs(speed - p) < 0.01 ? "active" : ""}`}
             onClick={() => onChange(p)}

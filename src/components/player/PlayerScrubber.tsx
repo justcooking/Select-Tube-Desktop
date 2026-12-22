@@ -92,11 +92,17 @@ export const PlayerScrubber: React.FC<PlayerScrubberProps> = ({
   };
 
   const displayedTime = dragging && dragTime !== null ? dragTime : currentTime;
-  const thumbPct = safeDuration > 0 ? Math.min(100, Math.max(0, (displayedTime / safeDuration) * 100)) : 0;
+  const thumbPct =
+    safeDuration > 0 ? Math.min(100, Math.max(0, (displayedTime / safeDuration) * 100)) : 0;
 
   return (
     <div
       ref={trackRef}
+      role="slider"
+      aria-label="Seek playback position"
+      aria-valuemin={0}
+      aria-valuemax={Math.floor(safeDuration)}
+      aria-valuenow={Math.floor(displayedTime)}
       className={`scrubber-outer ${dragging ? "dragging" : ""}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -110,7 +116,9 @@ export const PlayerScrubber: React.FC<PlayerScrubberProps> = ({
           className="scrubber-tooltip"
           style={{ left: `${Math.min(92, Math.max(8, hoverInfo.pct))}%` }}
         >
-          {hoverInfo.title && <span style={{ color: "#a1a1aa", fontSize: 11 }}>{hoverInfo.title}</span>}
+          {hoverInfo.title && (
+            <span style={{ color: "#a1a1aa", fontSize: 11 }}>{hoverInfo.title}</span>
+          )}
           <span className="mono">{formatPlayerTime(hoverInfo.time)}</span>
         </div>
       )}

@@ -61,12 +61,18 @@ export const AudioOnlyStage: React.FC<AudioOnlyStageProps> = ({
       const barWidth = (width - gap * (BAR_COUNT - 1)) / BAR_COUNT;
       for (let i = 0; i < BAR_COUNT; i++) {
         const level = levels[i];
-        const barH = Math.max(2, Math.min(height, level * height));
+        const barH = Math.max(2.5, Math.min(height, level * height));
         const x = i * (barWidth + gap);
         const y = height - barH;
-        const alpha = isPlaying ? 0.35 + level * 0.65 : 0.22;
-        ctx2d.fillStyle = `rgba(237, 237, 237, ${alpha.toFixed(2)})`;
-        ctx2d.fillRect(x, y, barWidth, barH);
+        const alpha = isPlaying ? 0.36 + level * 0.64 : 0.22;
+        ctx2d.fillStyle = `rgba(244, 244, 246, ${alpha.toFixed(2)})`;
+        if (typeof ctx2d.roundRect === "function") {
+          ctx2d.beginPath();
+          ctx2d.roundRect(x, y, barWidth, barH, Math.min(2, barWidth / 2));
+          ctx2d.fill();
+        } else {
+          ctx2d.fillRect(x, y, barWidth, barH);
+        }
       }
     };
 

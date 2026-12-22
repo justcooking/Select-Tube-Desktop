@@ -1092,8 +1092,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         {!isPipWindow && !isFullscreen && (
           <div className="player-topbar">
             <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-              <button className="btn btn-ghost btn-sm" onClick={onMinimize} title="Minimize to Mini-Player (P)">
-                <ChevronDown size={16} />
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onMinimize}
+                title="Minimize to Mini-Player (P)"
+              >
+                <ChevronDown size={15} />
                 Mini
               </button>
               {!showAudioDesk && (
@@ -1130,13 +1135,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               {savedToast && <span className="pending-pill">{savedToast}</span>}
               <button
-                className="btn btn-sm"
+                type="button"
+                className={`btn btn-sm${drawerOpen ? " btn-primary" : ""}`}
                 onClick={() => setDrawerOpen((o) => !o)}
               >
                 <ListMusic size={14} />
                 {drawerOpen ? "Hide Panel" : "Chapters / Queue"}
               </button>
-              <button className="btn btn-ghost btn-sm" onClick={onClose} title="Close Player">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onClose}
+                title="Close Player"
+                aria-label="Close Player"
+              >
                 <X size={15} />
               </button>
             </div>
@@ -1159,68 +1171,44 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               {isPipWindow && (
                 <div
                   data-tauri-drag-region
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: 36,
-                    zIndex: 25,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "flex-end",
-                    padding: "0 8px",
-                    gap: 4,
-                    background: "linear-gradient(to bottom, rgba(0,0,0,0.75), transparent)",
-                  }}
+                  className="player-pip-bar"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
+                    type="button"
                     className="ctrl-btn"
                     onClick={togglePipWindow}
                     title="Exit Always-on-Top PiP"
+                    aria-label="Exit Always-on-Top PiP"
                   >
                     <ArrowLeft size={14} />
                   </button>
-                  <button className="ctrl-btn" onClick={onClose} title="Close">
+                  <button
+                    type="button"
+                    className="ctrl-btn"
+                    onClick={onClose}
+                    title="Close"
+                    aria-label="Close"
+                  >
                     <X size={14} />
                   </button>
                 </div>
               )}
 
               {loading && (
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    gap: 10,
-                    color: "#a1a1aa",
-                  }}
-                >
-                  <Loader2 size={24} className="spin" />
-                  <span style={{ fontSize: 12.5 }}>Loading video...</span>
+                <div className="player-loading-pill">
+                  <Loader2 size={16} className="spin" />
+                  <span>Loading stream...</span>
                 </div>
               )}
 
               {error && !loading && (
-                <div
-                  style={{
-                    maxWidth: 420,
-                    padding: 20,
-                    textAlign: "center",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    gap: 12,
-                    color: "#ededed",
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>Couldn&apos;t play video</div>
-                  <div style={{ fontSize: 12.5, color: "#a1a1aa" }}>{error}</div>
-                  <div style={{ display: "flex", gap: 8 }}>
+                <div className="player-error-card" onClick={(e) => e.stopPropagation()}>
+                  <div style={{ fontSize: 15, fontWeight: 600 }}>Couldn&apos;t play video</div>
+                  <div style={{ fontSize: 12.5, color: "#a1a1aa", lineHeight: 1.5 }}>{error}</div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                     <button
+                      type="button"
                       className="btn btn-primary btn-sm"
                       onClick={() => {
                         recoveryAttemptsRef.current = 0;
@@ -1230,7 +1218,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     >
                       <RotateCcw size={13} /> Retry
                     </button>
-                    <button className="btn btn-sm" onClick={onClose}>
+                    <button type="button" className="btn btn-sm" onClick={onClose}>
                       Return to Feed
                     </button>
                   </div>
@@ -1240,14 +1228,24 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               {selectedStream && (
                 <>
                   <video
-                    key={useDashMode ? `dash-${video.videoId}` : `direct-${video.videoId}-${selectedStream.id}`}
+                    key={
+                      useDashMode
+                        ? `dash-${video.videoId}`
+                        : `direct-${video.videoId}-${selectedStream.id}`
+                    }
                     ref={videoRef}
                     crossOrigin={isLocalProxyStream ? "anonymous" : undefined}
                     src={useDashMode ? undefined : selectedStream.videoUrl}
                     playsInline
                     style={
                       audioOnly
-                        ? { opacity: 0, pointerEvents: "none", position: "absolute", width: 1, height: 1 }
+                        ? {
+                            opacity: 0,
+                            pointerEvents: "none",
+                            position: "absolute",
+                            width: 1,
+                            height: 1,
+                          }
                         : undefined
                     }
                     onLoadedMetadata={(e) => {
@@ -1285,7 +1283,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       if (v.buffered.length > 0) {
                         let bufEnd = v.buffered.end(v.buffered.length - 1);
                         for (let i = 0; i < v.buffered.length; i++) {
-                          if (v.currentTime >= v.buffered.start(i) - 0.5 && v.currentTime <= v.buffered.end(i) + 0.5) {
+                          if (
+                            v.currentTime >= v.buffered.start(i) - 0.5 &&
+                            v.currentTime <= v.buffered.end(i) + 0.5
+                          ) {
                             bufEnd = v.buffered.end(i);
                             break;
                           }
@@ -1369,7 +1370,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     <audio
                       key={legacyAudioUrl}
                       ref={audioRef}
-                      crossOrigin={legacyAudioUrl.startsWith("http://127.0.0.1:") ? "anonymous" : undefined}
+                      crossOrigin={
+                        legacyAudioUrl.startsWith("http://127.0.0.1:") ? "anonymous" : undefined
+                      }
                       src={legacyAudioUrl}
                       preload="auto"
                       onLoadedMetadata={(e) => {
@@ -1418,30 +1421,41 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
               {isEnded && (
                 <div className="ended-overlay" onClick={(e) => e.stopPropagation()}>
-                  <div style={{ fontSize: 11, letterSpacing: "0.14em", textTransform: "uppercase", color: "#a1a1aa" }}>
-                    Finished Watching
-                  </div>
-                  <div style={{ fontSize: 17, fontWeight: 600, maxWidth: 460 }}>
-                    {resolved?.title ?? video.title}
-                  </div>
-                  <div style={{ display: "flex", gap: 10, marginTop: 4 }}>
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => {
-                        seekTo(0);
-                        syncPlay();
+                  <div className="ended-card">
+                    <div
+                      className="mono"
+                      style={{
+                        fontSize: 10.5,
+                        letterSpacing: "0.16em",
+                        textTransform: "uppercase",
+                        color: "#a1a1aa",
                       }}
                     >
-                      <RotateCcw size={14} /> Replay
-                    </button>
-                    {queue.length > 0 && (
-                      <button className="btn" onClick={onPlayNext}>
-                        <SkipForward size={14} /> Play Next in Queue
+                      Finished Watching
+                    </div>
+                    <div style={{ fontSize: 17, fontWeight: 600, lineHeight: 1.35 }}>
+                      {resolved?.title ?? video.title}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap", justifyContent: "center" }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => {
+                          seekTo(0);
+                          syncPlay();
+                        }}
+                      >
+                        <RotateCcw size={14} /> Replay
                       </button>
-                    )}
-                    <button className="btn btn-ghost" onClick={onClose}>
-                      Back to Feed
-                    </button>
+                      {queue.length > 0 && (
+                        <button type="button" className="btn" onClick={onPlayNext}>
+                          <SkipForward size={14} /> Play Next in Queue
+                        </button>
+                      )}
+                      <button type="button" className="btn btn-ghost" onClick={onClose}>
+                        Back to Feed
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1458,7 +1472,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "quality" && resolved && (
-              <div className="player-popover" style={{ width: 200 }}>
+              <div className="player-popover" style={{ width: 204 }}>
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Video Quality
                 </div>
@@ -1467,6 +1481,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     const badge = qualityBadge(opt);
                     return (
                       <button
+                        type="button"
                         key={opt.id}
                         className={`chapter-row ${selectedStream?.id === opt.id ? "active" : ""}`}
                         onClick={() => handleQualitySwitch(opt)}
@@ -1485,22 +1500,35 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "audio" && audioTracks.length > 1 && (
-              <div className="player-popover" style={{ width: 240, maxHeight: 300, overflowY: "auto" }}>
+              <div
+                className="player-popover"
+                style={{ width: 244, maxHeight: 300, overflowY: "auto" }}
+              >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Audio Track
                 </div>
                 <div className="row-list">
                   {audioTracks.map((track) => (
                     <button
+                      type="button"
                       key={track.id}
                       className={`chapter-row ${selectedAudioTrack?.id === track.id ? "active" : ""}`}
                       onClick={() => handleAudioSwitch(track)}
                     >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <span
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
                         {audioTrackDisplayLabel(track)}
                       </span>
                       {track.isOriginal && (
-                        <span className="mono" style={{ fontSize: 10.5, color: "#a1a1aa", flexShrink: 0 }}>
+                        <span
+                          className="mono"
+                          style={{ fontSize: 10.5, color: "#a1a1aa", flexShrink: 0 }}
+                        >
                           Original
                         </span>
                       )}
@@ -1511,12 +1539,16 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "subtitles" && (
-              <div className="player-popover" style={{ width: 240, maxHeight: 300, overflowY: "auto" }}>
+              <div
+                className="player-popover"
+                style={{ width: 244, maxHeight: 300, overflowY: "auto" }}
+              >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Subtitles / CC
                 </div>
                 <div className="row-list">
                   <button
+                    type="button"
                     className={`chapter-row ${selectedSubtitle === null ? "active" : ""}`}
                     onClick={() => handleSubtitleSwitch(null)}
                   >
@@ -1529,17 +1561,27 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   ) : (
                     subtitles.map((sub) => (
                       <button
+                        type="button"
                         key={`${sub.languageCode}-${sub.displayName}`}
                         className={`chapter-row ${
                           selectedSubtitle?.url === sub.url ? "active" : ""
                         }`}
                         onClick={() => handleSubtitleSwitch(sub)}
                       >
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
                           {sub.displayName}
                         </span>
                         {sub.isAutoGenerated && (
-                          <span className="mono" style={{ fontSize: 10.5, color: "#a1a1aa", flexShrink: 0 }}>
+                          <span
+                            className="mono"
+                            style={{ fontSize: 10.5, color: "#a1a1aa", flexShrink: 0 }}
+                          >
                             Auto
                           </span>
                         )}
@@ -1551,13 +1593,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "sleep" && (
-              <div className="player-popover" style={{ width: 220 }}>
+              <div className="player-popover" style={{ width: 224 }}>
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Sleep Timer
                 </div>
                 <div className="row-list">
                   {[15, 30, 45, 60].map((mins) => (
                     <button
+                      type="button"
                       key={mins}
                       className="chapter-row"
                       onClick={() => {
@@ -1570,6 +1613,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     </button>
                   ))}
                   <button
+                    type="button"
                     className={`chapter-row ${sleepTimer.mode === "end_of_video" ? "active" : ""}`}
                     onClick={() => {
                       setSleepTimer({ mode: "end_of_video", endsAtMs: null });
@@ -1581,6 +1625,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   </button>
                   {sleepTimer.mode !== "off" && (
                     <button
+                      type="button"
                       className="chapter-row"
                       onClick={() => {
                         setSleepTimer({ mode: "off", endsAtMs: null });
@@ -1596,7 +1641,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "save" && (
-              <div className="player-popover" style={{ width: 240 }}>
+              <div className="player-popover" style={{ width: 244 }}>
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Save to Local Playlist
                 </div>
@@ -1608,6 +1653,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   <div className="row-list">
                     {localPlaylists.map((lp) => (
                       <button
+                        type="button"
                         key={lp.id}
                         className="chapter-row"
                         onClick={() => handleSaveToLocalPlaylist(lp.id, lp.name)}
@@ -1636,30 +1682,48 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                 <div className="controls-row">
                   <div className="controls-group">
                     <button
+                      type="button"
                       className="ctrl-btn"
                       onClick={handlePreviousTrack}
                       title="Previous / Restart (Shift+B)"
+                      aria-label="Previous or restart"
                     >
                       <SkipBack size={16} />
                     </button>
-                    <button className="ctrl-btn" onClick={togglePlay} title="Play / Pause (Space)">
+                    <button
+                      type="button"
+                      className="ctrl-btn"
+                      onClick={togglePlay}
+                      title="Play / Pause (Space)"
+                      aria-label={isPlaying ? "Pause" : "Play"}
+                    >
                       {isPlaying ? <Pause size={17} /> : <Play size={17} />}
                     </button>
                     {queue.length > 0 && (
-                      <button className="ctrl-btn" onClick={onPlayNext} title="Play Next (Shift+N)">
+                      <button
+                        type="button"
+                        className="ctrl-btn"
+                        onClick={onPlayNext}
+                        title="Play Next (Shift+N)"
+                        aria-label="Play Next"
+                      >
                         <SkipForward size={16} />
                       </button>
                     )}
 
                     <button
+                      type="button"
                       className="ctrl-btn"
                       onClick={() => setMuted((m) => !m)}
                       title="Mute (M)"
+                      aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
                     >
                       {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
                     </button>
                     <input
                       type="range"
+                      className="player-volume-slider"
+                      aria-label="Volume"
                       min={0}
                       max={1}
                       step={0.05}
@@ -1668,17 +1732,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         setMuted(false);
                         setVolume(Number(e.target.value));
                       }}
-                      style={{ width: 68, accentColor: "#ededed", cursor: "pointer" }}
                     />
 
-                    <span className="mono" style={{ fontSize: 12, color: "#a1a1aa", marginLeft: 4 }}>
+                    <span className="mono" style={{ fontSize: 12, color: "#a1a1aa", marginLeft: 6 }}>
                       {formatPlayerTime(currentTime)} / {formatPlayerTime(duration)}
                     </span>
                   </div>
 
                   <div className="controls-group">
                     <button
+                      type="button"
                       className={`ctrl-btn ${skipSilence ? "active" : ""}`}
+                      aria-pressed={skipSilence}
+                      aria-label="Skip Silence"
                       onClick={() => {
                         setSkipSilence((prev) => {
                           const next = !prev;
@@ -1686,13 +1752,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                           return next;
                         });
                       }}
-                      title="Skip Silence"
+                      title={skipSilence ? "Skip Silence (On)" : "Skip Silence (Off)"}
                     >
                       <AudioLines size={14} />
                       {isSkippingNow && <span className="silence-pulse-dot" />}
                     </button>
 
                     <button
+                      type="button"
                       className={`ctrl-btn mono ${popover === "speed" ? "active" : ""}`}
                       onClick={() => setPopover((p) => (p === "speed" ? "none" : "speed"))}
                       title="Playback Speed (< / >)"
@@ -1703,19 +1770,30 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
                     {audioTracks.length > 1 && (
                       <button
+                        type="button"
                         className={`ctrl-btn ${popover === "audio" ? "active" : ""}`}
                         onClick={() => setPopover((p) => (p === "audio" ? "none" : "audio"))}
                         title="Audio Language"
                       >
                         <Languages size={14} />
-                        <span style={{ maxWidth: 64, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span
+                          style={{
+                            maxWidth: 64,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
                           {selectedAudioTrack?.languageCode?.split("-")[0]?.toUpperCase() ||
-                            (selectedAudioTrack ? audioTrackDisplayLabel(selectedAudioTrack) : "Audio")}
+                            (selectedAudioTrack
+                              ? audioTrackDisplayLabel(selectedAudioTrack)
+                              : "Audio")}
                         </span>
                       </button>
                     )}
 
                     <button
+                      type="button"
                       className={`ctrl-btn ${
                         selectedSubtitle !== null || popover === "subtitles" ? "active" : ""
                       }`}
@@ -1723,11 +1801,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         setPopover((p) => (p === "subtitles" ? "none" : "subtitles"))
                       }
                       title="Subtitles / Captions (C)"
+                      aria-label="Subtitles and Captions"
                     >
                       <Subtitles size={15} />
                     </button>
 
                     <button
+                      type="button"
                       className={`ctrl-btn mono ${popover === "quality" ? "active" : ""}`}
                       onClick={() => setPopover((p) => (p === "quality" ? "none" : "quality"))}
                       title="Video Quality"
@@ -1737,7 +1817,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     </button>
 
                     <button
+                      type="button"
                       className={`ctrl-btn ${audioOnly ? "active" : ""}`}
+                      aria-pressed={audioOnly}
+                      aria-label="Audio-Only Mode"
                       onClick={() => {
                         setAudioOnly((prev) => {
                           const next = !prev;
@@ -1751,9 +1834,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     </button>
 
                     <button
-                      className={`ctrl-btn ${sleepTimer.mode !== "off" || popover === "sleep" ? "active" : ""}`}
+                      type="button"
+                      className={`ctrl-btn ${
+                        sleepTimer.mode !== "off" || popover === "sleep" ? "active" : ""
+                      }`}
                       onClick={() => setPopover((p) => (p === "sleep" ? "none" : "sleep"))}
                       title="Sleep Timer"
+                      aria-label="Sleep Timer"
                     >
                       <Clock size={14} />
                       {sleepTimer.mode === "duration" && (
@@ -1763,25 +1850,31 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     </button>
 
                     <button
+                      type="button"
                       className={`ctrl-btn ${popover === "save" ? "active" : ""}`}
                       onClick={() => setPopover((p) => (p === "save" ? "none" : "save"))}
                       title="Save to Local Playlist"
+                      aria-label="Save to Local Playlist"
                     >
                       <BookmarkPlus size={15} />
                     </button>
 
                     <button
+                      type="button"
                       className="ctrl-btn"
                       onClick={togglePipWindow}
                       title="Always-on-Top PiP Window (Shift+P)"
+                      aria-label="Always-on-Top Picture-in-Picture"
                     >
                       <PictureInPicture2 size={15} />
                     </button>
 
                     <button
+                      type="button"
                       className="ctrl-btn"
                       onClick={toggleFullscreen}
                       title="Fullscreen (F)"
+                      aria-label={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
                     >
                       {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
                     </button>
@@ -1795,18 +1888,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             <aside className="player-drawer">
               <div className="drawer-tabs">
                 <button
+                  type="button"
                   className={`drawer-tab ${drawerTab === "chapters" ? "active" : ""}`}
                   onClick={() => setDrawerTab("chapters")}
                 >
                   Chapters ({chapters.length})
                 </button>
                 <button
+                  type="button"
                   className={`drawer-tab ${drawerTab === "queue" ? "active" : ""}`}
                   onClick={() => setDrawerTab("queue")}
                 >
                   Queue ({queue.length})
                 </button>
                 <button
+                  type="button"
                   className={`drawer-tab ${drawerTab === "info" ? "active" : ""}`}
                   onClick={() => setDrawerTab("info")}
                 >
@@ -1827,6 +1923,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                           currentTime >= ch.startSeconds && currentTime < ch.endSeconds;
                         return (
                           <button
+                            type="button"
                             key={idx}
                             className={`chapter-row ${active ? "active" : ""}`}
                             onClick={() => seekTo(ch.startSeconds)}
@@ -1834,7 +1931,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
                               {ch.title}
                             </span>
-                            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                            <span
+                              className="mono"
+                              style={{ fontSize: 11.5, color: "var(--text-secondary)" }}
+                            >
                               {formatPlayerTime(ch.startSeconds)}
                             </span>
                           </button>
@@ -1848,6 +1948,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   <>
                     <div className="queue-toolbar">
                       <button
+                        type="button"
                         className="btn btn-sm"
                         disabled={queue.length < 2}
                         onClick={() => {
@@ -1859,6 +1960,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         <Shuffle size={12} /> Shuffle
                       </button>
                       <button
+                        type="button"
                         className="btn btn-sm"
                         onClick={() => {
                           setSaveQueueTab("new");
@@ -1870,6 +1972,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         <FolderPlus size={12} /> Save
                       </button>
                       <button
+                        type="button"
                         className="btn btn-ghost btn-sm"
                         disabled={queue.length === 0}
                         onClick={onClearQueue}
@@ -1886,10 +1989,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     ) : (
                       queue.map((item, idx) => (
                         <div key={item.videoId} className="list-row" style={{ padding: "8px 10px" }}>
-                          <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)", width: 16 }}>
+                          <span
+                            className="mono"
+                            style={{ fontSize: 11, color: "var(--text-muted)", width: 16 }}
+                          >
                             {idx + 1}
                           </span>
                           <button
+                            type="button"
                             style={{ flex: 1, minWidth: 0, textAlign: "left" }}
                             onClick={() => onPlayFromQueue(item)}
                           >
@@ -1909,9 +2016,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                             </div>
                           </button>
                           <button
+                            type="button"
                             className="btn btn-ghost btn-sm"
                             onClick={() => onRemoveFromQueue(item.videoId)}
                             title="Remove from Queue"
+                            aria-label={`Remove ${item.title} from queue`}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -1995,7 +2104,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </label>
 
             {localPlaylists.length > 0 && (
-              <div style={{ display: "flex", gap: 6 }}>
+              <div className="glass-segment" style={{ width: "100%" }}>
                 <button
                   type="button"
                   className={`btn btn-sm ${saveQueueTab === "new" ? "btn-primary" : ""}`}
@@ -2016,7 +2125,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {saveQueueTab === "new" || localPlaylists.length === 0 ? (
-              <form onSubmit={handleSaveQueueToNew} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <form
+                onSubmit={handleSaveQueueToNew}
+                style={{ display: "flex", flexDirection: "column", gap: 12 }}
+              >
                 <input
                   type="text"
                   autoFocus
@@ -2036,7 +2148,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                   <button
                     type="submit"
                     className="btn btn-primary btn-sm"
-                    disabled={savingQueue || !saveQueueName.trim() || buildQueueItemsToSave().length === 0}
+                    disabled={
+                      savingQueue ||
+                      !saveQueueName.trim() ||
+                      buildQueueItemsToSave().length === 0
+                    }
                   >
                     Save
                   </button>

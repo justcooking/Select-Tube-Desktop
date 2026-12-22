@@ -27,25 +27,65 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   onClose,
 }) => {
   return (
-    <div className="mini-capsule">
+    <div className="mini-capsule" role="region" aria-label="Mini player">
       <div className="mini-capsule-main">
-        <img src={thumbnailUrl} alt={title} className="mini-thumb" onClick={onExpand} />
-        <div className="mini-meta" onClick={onExpand}>
+        <img
+          src={thumbnailUrl}
+          alt={title}
+          className="mini-thumb"
+          onClick={onExpand}
+        />
+        <div
+          className="mini-meta"
+          role="button"
+          tabIndex={0}
+          onClick={onExpand}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onExpand();
+            }
+          }}
+        >
           <div className="mini-title">{title}</div>
           <div className="mini-channel">{channelName}</div>
         </div>
-        <button className="ctrl-btn" onClick={onTogglePlay} title={isPlaying ? "Pause" : "Play"}>
+        <button
+          type="button"
+          className="ctrl-btn"
+          onClick={onTogglePlay}
+          title={isPlaying ? "Pause" : "Play"}
+          aria-label={isPlaying ? "Pause" : "Play"}
+        >
           {isPlaying ? <Pause size={16} /> : <Play size={16} />}
         </button>
         {hasNext && onPlayNext && (
-          <button className="ctrl-btn" onClick={onPlayNext} title="Play Next">
+          <button
+            type="button"
+            className="ctrl-btn"
+            onClick={onPlayNext}
+            title="Play Next"
+            aria-label="Play Next"
+          >
             <SkipForward size={15} />
           </button>
         )}
-        <button className="ctrl-btn" onClick={onExpand} title="Expand Player">
+        <button
+          type="button"
+          className="ctrl-btn"
+          onClick={onExpand}
+          title="Expand Player"
+          aria-label="Expand Player"
+        >
           <Maximize2 size={14} />
         </button>
-        <button className="ctrl-btn" onClick={onClose} title="Close Player">
+        <button
+          type="button"
+          className="ctrl-btn"
+          onClick={onClose}
+          title="Close Player"
+          aria-label="Close Player"
+        >
           <X size={15} />
         </button>
       </div>
