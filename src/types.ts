@@ -1,3 +1,5 @@
+export type SurfaceTheme = "oled" | "dark" | "light";
+
 export interface Channel {
   channelId: string;
   name: string;

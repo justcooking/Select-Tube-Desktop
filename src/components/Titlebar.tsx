@@ -1,15 +1,21 @@
 import React, { useState } from "react";
 import { Link2, Minus, Moon, Square, Sun, X } from "lucide-react";
-import type { ParsedYouTubeLink } from "../types";
+import type { ParsedYouTubeLink, SurfaceTheme } from "../types";
 import { bridge } from "../lib/bridge";
 import { parseYouTubeLink } from "../lib/format";
 import { BrandLogo } from "./BrandLogo";
 
 interface TitlebarProps {
-  theme: "dark" | "light";
+  theme: SurfaceTheme;
   onToggleTheme: () => void;
   onOpenLink: (link: ParsedYouTubeLink) => void;
 }
+
+const NEXT_THEME_LABEL: Record<SurfaceTheme, string> = {
+  dark: "Cinema-Dark · Click for Pure OLED",
+  oled: "Pure OLED · Click for Warm Parchment",
+  light: "Warm Parchment · Click for Cinema-Dark",
+};
 
 export const Titlebar: React.FC<TitlebarProps> = ({
   theme,
@@ -62,18 +68,16 @@ export const Titlebar: React.FC<TitlebarProps> = ({
           type="button"
           className="win-btn"
           onClick={onToggleTheme}
-          title={
-            theme === "dark"
-              ? "Switch to Warm Parchment Light"
-              : "Switch to Cinema-Dark Matte Glass"
-          }
-          aria-label={
-            theme === "dark"
-              ? "Switch to Warm Parchment Light"
-              : "Switch to Cinema-Dark Matte Glass"
-          }
+          title={NEXT_THEME_LABEL[theme]}
+          aria-label={NEXT_THEME_LABEL[theme]}
         >
-          {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+          {theme === "light" ? (
+            <Sun size={14} />
+          ) : theme === "oled" ? (
+            <Moon size={14} fill="currentColor" />
+          ) : (
+            <Moon size={14} />
+          )}
         </button>
         <span className="titlebar-divider" aria-hidden="true" />
         <button

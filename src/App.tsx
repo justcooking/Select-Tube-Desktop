@@ -26,6 +26,7 @@ import type {
   LocalPlaylist,
   NavTab,
   ParsedYouTubeLink,
+  SurfaceTheme,
   UpdateInfo,
   VideoFeedItem,
   WatchHistoryItem,
@@ -54,6 +55,9 @@ import { PlayerView } from "./components/player/PlayerView";
 import { VideoContextMenu, type VideoMenuTarget } from "./components/VideoContextMenu";
 import { VideoThumbnailOverlay } from "./components/VideoThumbnailOverlay";
 import { UpdateModal } from "./components/UpdateModal";
+
+const LS_OLED_KEY = "selecttube_oled_mode";
+const LS_FROST_KEY = "selecttube_frost_blur";
 
 type LinkGateState =
   | { kind: "none" }
@@ -88,6 +92,23 @@ export const App: React.FC = () => {
     categorisationEnabled: false,
     selectedCategoryId: null,
   });
+  const [oledEnabled, setOledEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LS_OLED_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [frostBlur, setFrostBlur] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(LS_FROST_KEY));
+      if (Number.isFinite(saved) && saved >= 0 && saved <= 32) return saved;
+    } catch {
+      // ignore storage failure
+    }
+    return 22;
+  });
+
   const [tab, setTab] = useState<NavTab>("feed");
   const [selectedChannelProfile, setSelectedChannelProfile] = useState<{
     channelId: string;
@@ -165,6 +186,50 @@ export const App: React.FC = () => {
   const [unlockPassword, setUnlockPassword] = useState("");
   const [unlockError, setUnlockError] = useState<string | null>(null);
 
+  const surfaceTheme: SurfaceTheme =
+    settings.theme === "light" ? "light" : oledEnabled ? "oled" : "dark";
+
+  const handleSurfaceThemeChange = useCallback(
+    async (nextTheme: SurfaceTheme) => {
+      if (nextTheme === "light") {
+        if (settings.theme !== "light") {
+          const updated = await bridge.updateSetting("theme", "light");
+          setSettings(updated);
+        }
+        return;
+      }
+
+      const wantOled = nextTheme === "oled";
+      setOledEnabled(wantOled);
+      try {
+        localStorage.setItem(LS_OLED_KEY, String(wantOled));
+      } catch {
+        // ignore storage errors
+      }
+      if (settings.theme !== "dark") {
+        const updated = await bridge.updateSetting("theme", "dark");
+        setSettings(updated);
+      }
+    },
+    [settings.theme]
+  );
+
+  const handleCycleTheme = useCallback(async () => {
+    const next: SurfaceTheme =
+      surfaceTheme === "dark" ? "oled" : surfaceTheme === "oled" ? "light" : "dark";
+    await handleSurfaceThemeChange(next);
+  }, [surfaceTheme, handleSurfaceThemeChange]);
+
+  const handleFrostBlurChange = useCallback((px: number) => {
+    const clamped = Math.min(32, Math.max(0, Math.round(px)));
+    setFrostBlur(clamped);
+    try {
+      localStorage.setItem(LS_FROST_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const flashAppToast = useCallback((msg: string) => {
     setAppToast(msg);
     window.setTimeout(() => setAppToast(null), 1900);
@@ -213,8 +278,15 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", settings.theme);
-  }, [settings.theme]);
+    document.documentElement.setAttribute("data-theme", surfaceTheme);
+  }, [surfaceTheme]);
+
+  useEffect(() => {
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--frost-blur", `${frostBlur}px`);
+    rootStyle.setProperty("--frost-blur-soft", `${Math.round(frostBlur * 0.65)}px`);
+    rootStyle.setProperty("--frost-blur-strong", `${Math.round(frostBlur * 1.28)}px`);
+  }, [frostBlur]);
 
   const refreshChannels = useCallback(async () => {
     const list = await bridge.listChannels();
@@ -796,20 +868,18 @@ export const App: React.FC = () => {
   };
 
   if (booting) {
-    return <div className="app-shell" />;
+    return (
+      <div className="app-shell boot-shell">
+        <Loader2 size={20} className="spin" color="var(--text-muted)" />
+      </div>
+    );
   }
 
   return (
     <div className="app-shell">
       <Titlebar
-        theme={settings.theme}
-        onToggleTheme={async () => {
-          const next = await bridge.updateSetting(
-            "theme",
-            settings.theme === "dark" ? "light" : "dark"
-          );
-          setSettings(next);
-        }}
+        theme={surfaceTheme}
+        onToggleTheme={() => void handleCycleTheme()}
         onOpenLink={handleOpenLink}
       />
 
@@ -828,6 +898,7 @@ export const App: React.FC = () => {
           <aside className="sidebar">
             <nav className="nav-group">
               <button
+                type="button"
                 className={`nav-btn ${tab === "feed" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
@@ -841,6 +912,7 @@ export const App: React.FC = () => {
               </button>
 
               <button
+                type="button"
                 className={`nav-btn ${tab === "search" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
@@ -853,6 +925,7 @@ export const App: React.FC = () => {
               </button>
 
               <button
+                type="button"
                 className={`nav-btn ${tab === "channels" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
@@ -869,6 +942,7 @@ export const App: React.FC = () => {
               </button>
 
               <button
+                type="button"
                 className={`nav-btn ${tab === "playlists" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
@@ -884,6 +958,7 @@ export const App: React.FC = () => {
               </button>
 
               <button
+                type="button"
                 className={`nav-btn ${tab === "history" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
@@ -897,6 +972,7 @@ export const App: React.FC = () => {
               </button>
 
               <button
+                type="button"
                 className={`nav-btn ${tab === "settings" ? "active" : ""}`}
                 onClick={() => {
                   setSelectedChannelProfile(null);
@@ -1041,6 +1117,7 @@ export const App: React.FC = () => {
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     {settings.categorisationEnabled && (
                       <button
+                        type="button"
                         className="btn btn-sm category-shortcut"
                         onClick={() => {
                           setCommandQuery("");
@@ -1053,6 +1130,7 @@ export const App: React.FC = () => {
                     )}
                     {!settings.categorisationEnabled && selectedChannelId !== "all" && (
                       <button
+                        type="button"
                         className="btn btn-sm"
                         onClick={() => {
                           const ch = activeChannels.find((c) => c.channelId === selectedChannelId);
@@ -1063,6 +1141,7 @@ export const App: React.FC = () => {
                       </button>
                     )}
                     <button
+                      type="button"
                       className="btn"
                       onClick={() => void refreshFeed()}
                       disabled={feedLoading}
@@ -1088,6 +1167,7 @@ export const App: React.FC = () => {
                 {!settings.categorisationEnabled && activeChannels.length > 0 && (
                   <div className="pill-strip">
                     <button
+                      type="button"
                       className={`pill ${selectedChannelId === "all" ? "active" : ""}`}
                       onClick={() => setSelectedChannelId("all")}
                     >
@@ -1095,6 +1175,7 @@ export const App: React.FC = () => {
                     </button>
                     {activeChannels.map((ch) => (
                       <button
+                        type="button"
                         key={ch.channelId}
                         className={`pill ${selectedChannelId === ch.channelId ? "active" : ""}`}
                         onClick={() => setSelectedChannelId(ch.channelId)}
@@ -1130,17 +1211,26 @@ export const App: React.FC = () => {
                     </div>
                     <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
                       {activeChannels.length === 0 ? (
-                        <button className="btn btn-primary" onClick={() => setTab("channels")}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => setTab("channels")}
+                        >
                           Manage Channels
                         </button>
                       ) : (
                         <>
-                          <button className="btn btn-primary" onClick={() => void refreshFeed()}>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => void refreshFeed()}
+                          >
                             <RefreshCw size={14} /> Refresh Feed
                           </button>
                           {settings.categorisationEnabled &&
                             settings.selectedCategoryId !== null && (
                               <button
+                                type="button"
                                 className="btn"
                                 onClick={() => void selectCategoryMode(null)}
                               >
@@ -1173,6 +1263,12 @@ export const App: React.FC = () => {
                               openVideoContextMenu(item, e);
                             }}
                             onClick={() => handlePlayVideo(item)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                handlePlayVideo(item);
+                              }
+                            }}
                           >
                             <div className="thumb-wrap">
                               <img
@@ -1211,6 +1307,7 @@ export const App: React.FC = () => {
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <button
+                                    type="button"
                                     className="btn btn-ghost btn-sm"
                                     title="Play Next"
                                     onClick={() => handleAddToQueue(item, true)}
@@ -1218,6 +1315,7 @@ export const App: React.FC = () => {
                                     <ListStart size={14} />
                                   </button>
                                   <button
+                                    type="button"
                                     className="btn btn-ghost btn-sm"
                                     title="Add to Queue"
                                     onClick={() => handleAddToQueue(item, false)}
@@ -1225,6 +1323,7 @@ export const App: React.FC = () => {
                                     <ListPlus size={14} />
                                   </button>
                                   <button
+                                    type="button"
                                     className="btn btn-ghost btn-sm"
                                     title="More options"
                                     onClick={(e) => openVideoContextMenu(item, e)}
@@ -1348,6 +1447,7 @@ export const App: React.FC = () => {
                   </div>
                   {history.length > 0 && (
                     <button
+                      type="button"
                       className="btn btn-sm"
                       onClick={async () => {
                         await bridge.clearWatchHistory();
@@ -1389,11 +1489,12 @@ export const App: React.FC = () => {
                           }}
                         >
                           <button
+                            type="button"
                             style={{
                               flex: 1,
                               display: "flex",
                               alignItems: "center",
-                              gap: 12,
+                              gap: 13,
                               textAlign: "left",
                               minWidth: 0,
                             }}
@@ -1401,26 +1502,16 @@ export const App: React.FC = () => {
                             onMouseLeave={cancelScheduledPrefetch}
                             onClick={() => handlePlayVideo(asVideo)}
                           >
-                            <div
-                              style={{
-                                position: "relative",
-                                width: 112,
-                                height: 63,
-                                borderRadius: 6,
-                                overflow: "hidden",
-                                flexShrink: 0,
-                              }}
-                            >
+                            <div className="history-thumb">
                               <img
                                 src={h.thumbnailUrl}
                                 alt={h.title}
                                 className={progress.isWatched ? "thumb-dimmed" : undefined}
-                                style={{ width: "100%", height: "100%", objectFit: "cover" }}
                               />
                               {h.durationMs > 0 && (
                                 <span
                                   className="thumb-badge mono"
-                                  style={{ right: 4, bottom: 5, fontSize: 10, padding: "1px 4px" }}
+                                  style={{ right: 5, bottom: 5, fontSize: 10, padding: "1px 5px" }}
                                 >
                                   {formatPlayerTime(h.durationMs / 1000)}
                                 </span>
@@ -1445,7 +1536,7 @@ export const App: React.FC = () => {
                                   alignItems: "center",
                                   gap: 8,
                                   flexWrap: "wrap",
-                                  marginTop: 3,
+                                  marginTop: 4,
                                   fontSize: 12,
                                   color: "var(--text-secondary)",
                                 }}
@@ -1455,24 +1546,28 @@ export const App: React.FC = () => {
                                   {h.watchedAt ? ` · ${formatRelativeDate(new Date(h.watchedAt).toISOString())}` : ""}
                                 </span>
                                 {showResumeBadge && (
-                                  <span className="pending-pill mono" style={{ fontSize: 10.5, padding: "1px 7px" }}>
+                                  <span className="pending-pill mono" style={{ fontSize: 10.5, padding: "1px 8px" }}>
                                     <Play size={10} /> Resume {formatPlayerTime(h.positionMs / 1000)}
                                   </span>
                                 )}
                               </div>
                             </div>
                           </button>
-                          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                          <div className="channel-row-controls">
                             <button
+                              type="button"
                               className="btn btn-ghost btn-sm"
                               title="More options"
+                              aria-label="More options"
                               onClick={(e) => openVideoContextMenu(asVideo, e)}
                             >
                               <MoreVertical size={14} />
                             </button>
                             <button
+                              type="button"
                               className="btn btn-ghost btn-sm"
                               title="Remove from history"
+                              aria-label={`Remove ${h.title} from history`}
                               onClick={async () => {
                                 await bridge.removeWatchHistoryItem(h.videoId);
                                 await refreshHistory();
@@ -1492,6 +1587,10 @@ export const App: React.FC = () => {
             {tab === "settings" && (
               <SettingsView
                 settings={settings}
+                surfaceTheme={surfaceTheme}
+                onSurfaceThemeChange={handleSurfaceThemeChange}
+                frostBlur={frostBlur}
+                onFrostBlurChange={handleFrostBlurChange}
                 onSettingsUpdated={setSettings}
                 focusCategoryManager={focusCategoryManager}
                 onFeedRefresh={refreshFeed}

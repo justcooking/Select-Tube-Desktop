@@ -1,11 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Download, Lock, RefreshCw, Shield, Upload } from "lucide-react";
-import type { AppSettings, BackupBundle, Category, Channel, UpdateInfo } from "../types";
+import type {
+  AppSettings,
+  BackupBundle,
+  Category,
+  Channel,
+  SurfaceTheme,
+  UpdateInfo,
+} from "../types";
 import { bridge } from "../lib/bridge";
 import { parseUpdateNotes } from "./UpdateModal";
 
 interface SettingsViewProps {
   settings: AppSettings;
+  surfaceTheme: SurfaceTheme;
+  onSurfaceThemeChange: (next: SurfaceTheme) => Promise<void>;
+  frostBlur: number;
+  onFrostBlurChange: (px: number) => void;
   onSettingsUpdated: (next: AppSettings) => void;
   onDataRestored: () => Promise<void>;
   focusCategoryManager: boolean;
@@ -23,6 +34,10 @@ const DELAY_OPTIONS = [
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  surfaceTheme,
+  onSurfaceThemeChange,
+  frostBlur,
+  onFrostBlurChange,
   onSettingsUpdated,
   onDataRestored,
   focusCategoryManager,
@@ -283,24 +298,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="setting-row-meta">
               <div className="setting-row-title">Surface Theme</div>
               <div className="setting-row-desc">
-                Cinema-Dark or Warm Parchment light mode.
+                Pure OLED, Cinema-Dark, or Warm Parchment matte glass.
               </div>
             </div>
             <div className="glass-segment" role="group" aria-label="Surface theme">
               <button
                 type="button"
-                className={`btn btn-sm ${settings.theme === "dark" ? "btn-primary" : ""}`}
-                onClick={() => update("theme", "dark")}
+                className={`btn btn-sm ${surfaceTheme === "oled" ? "btn-primary" : ""}`}
+                onClick={() => void onSurfaceThemeChange("oled")}
+              >
+                Pure OLED
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${surfaceTheme === "dark" ? "btn-primary" : ""}`}
+                onClick={() => void onSurfaceThemeChange("dark")}
               >
                 Cinema-Dark
               </button>
               <button
                 type="button"
-                className={`btn btn-sm ${settings.theme === "light" ? "btn-primary" : ""}`}
-                onClick={() => update("theme", "light")}
+                className={`btn btn-sm ${surfaceTheme === "light" ? "btn-primary" : ""}`}
+                onClick={() => void onSurfaceThemeChange("light")}
               >
                 Warm Parchment
               </button>
+            </div>
+          </div>
+
+          <div className="list-row">
+            <div className="setting-row-meta">
+              <div className="setting-row-title">Matte Glass Frost</div>
+              <div className="setting-row-desc">
+                Adjust backdrop frost blur across panes, overlays, and modals.
+              </div>
+            </div>
+            <div className="frost-slider-wrap">
+              <input
+                type="range"
+                className="frost-range"
+                aria-label="Matte glass frost blur"
+                min={0}
+                max={32}
+                step={2}
+                value={frostBlur}
+                onChange={(e) => onFrostBlurChange(Number(e.target.value))}
+              />
+              <span className="pending-pill mono" style={{ minWidth: 52, justifyContent: "center" }}>
+                {frostBlur === 0 ? "Off" : `${frostBlur}px`}
+              </span>
             </div>
           </div>
 
