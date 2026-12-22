@@ -1,5 +1,5 @@
-- Your feed now loads reliably across all your categories, with no more empty feed screens.
-- Latest uploads appear first (up to 2 per channel), followed by an endless shuffled mix as you scroll.
-- Every video thumbnail now shows a subtle progress bar—and finished videos get a WATCHED badge and start fresh when replayed.
-- Live streams are kept out of your regular video feed so it stays clean and focused.
-- New update popup explains what changed in plain language before you update.
+- SelectTube has a fresh Matte Glass redesign across the whole app—softer frosted surfaces, cleaner spacing, and crisper menus.
+- Choose between three looks right from Settings: Cinema Dark, pure OLED black, or Warm Paper light mode—plus a live Frost control to tune the glass effect.
+- The video player now gives you a bigger, cleaner full-width screen with a floating control bar and a neat slide-over panel for Chapters, Queue, and Info that stays out of your way until you open it.
+- Fullscreen now fills the entire window seamlessly and automatically hides the controls while you're watching; just move your mouse to bring them back.
+- Extra playback tools (like Skip Silence, Audio-Only mode, Sleep Timer, and Picture-in-Picture) are tidied into a simple menu so the player feels effortless to use.
