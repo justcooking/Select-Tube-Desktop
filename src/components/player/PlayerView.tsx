@@ -197,6 +197,8 @@ interface PlayerViewProps {
 type PopoverType = "none" | "speed" | "quality" | "audio" | "subtitles" | "sleep" | "save";
 type DrawerTab = "chapters" | "queue" | "info";
 
+const FS_IDLE_HIDE_MS = 2200;
+
 export const PlayerView: React.FC<PlayerViewProps> = ({
   video,
   queue,
@@ -248,6 +250,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [isSkippingNow, setIsSkippingNow] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPipWindow, setIsPipWindow] = useState(false);
+  const [fsControlsVisible, setFsControlsVisible] = useState(true);
 
   const [popover, setPopover] = useState<PopoverType>("none");
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -264,6 +267,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [savingQueue, setSavingQueue] = useState(false);
 
   const hudTimeoutRef = useRef<number | null>(null);
+  const fsIdleTimerRef = useRef<number | null>(null);
+  const pointerOverControlsRef = useRef<boolean>(false);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const pendingSeekRef = useRef<number>(initialPositionSec);
   const hasPlayedRef = useRef<boolean>(false);
   const recoveryAttemptsRef = useRef<number>(0);
@@ -284,6 +290,77 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   useEffect(() => {
     setAudioOnly(initialAudioOnly);
   }, [initialAudioOnly, video.videoId]);
+
+  const clearFsIdleTimer = useCallback(() => {
+    if (fsIdleTimerRef.current !== null) {
+      window.clearTimeout(fsIdleTimerRef.current);
+      fsIdleTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleFsHide = useCallback(() => {
+    clearFsIdleTimer();
+    if (!isFullscreen || !isPlaying || popover !== "none" || pointerOverControlsRef.current) {
+      return;
+    }
+    fsIdleTimerRef.current = window.setTimeout(() => {
+      if (!pointerOverControlsRef.current) {
+        setFsControlsVisible(false);
+      }
+    }, FS_IDLE_HIDE_MS);
+  }, [clearFsIdleTimer, isFullscreen, isPlaying, popover]);
+
+  const wakeFsControls = useCallback(() => {
+    if (!isFullscreen) return;
+    setFsControlsVisible(true);
+    scheduleFsHide();
+  }, [isFullscreen, scheduleFsHide]);
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      clearFsIdleTimer();
+      pointerOverControlsRef.current = false;
+      setFsControlsVisible(true);
+      return;
+    }
+    if (!isPlaying || isEnded || loading || Boolean(error) || audioOnly || popover !== "none") {
+      clearFsIdleTimer();
+      setFsControlsVisible(true);
+      return;
+    }
+    scheduleFsHide();
+    return clearFsIdleTimer;
+  }, [
+    isFullscreen,
+    isPlaying,
+    isEnded,
+    loading,
+    error,
+    audioOnly,
+    popover,
+    clearFsIdleTimer,
+    scheduleFsHide,
+  ]);
+
+  const handleStageMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!isFullscreen) return;
+      const last = lastPointerPosRef.current;
+      if (last && last.x === e.clientX && last.y === e.clientY) return;
+      lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+      wakeFsControls();
+    },
+    [isFullscreen, wakeFsControls]
+  );
+
+  const handleStageMouseLeave = useCallback(() => {
+    if (!isFullscreen) return;
+    pointerOverControlsRef.current = false;
+    if (isPlaying && !isEnded && !loading && !error && !audioOnly && popover === "none") {
+      clearFsIdleTimer();
+      setFsControlsVisible(false);
+    }
+  }, [isFullscreen, isPlaying, isEnded, loading, error, audioOnly, popover, clearFsIdleTimer]);
 
   const flashHud = useCallback((msg: string) => {
     setHudText(msg);
@@ -823,6 +900,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const toggleFullscreen = useCallback(async () => {
     const next = !isFullscreen;
     setIsFullscreen(next);
+    setFsControlsVisible(true);
     await bridge.windowControls.setFullscreen(next);
   }, [isFullscreen]);
 
@@ -834,6 +912,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
   useEffect(() => {
     return () => {
+      clearFsIdleTimer();
       if (isPipWindow) {
         bridge.setPipMode(false).catch(() => {});
       }
@@ -841,7 +920,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         bridge.windowControls.setFullscreen(false).catch(() => {});
       }
     };
-  }, [isPipWindow, isFullscreen]);
+  }, [isPipWindow, isFullscreen, clearFsIdleTimer]);
 
   useEffect(() => {
     if (minimized || showSaveQueueModal) return;
@@ -1081,13 +1160,40 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const activeChannelName = resolved?.channelName ?? video.channelName;
   const showAudioDesk = Boolean(audioOnly && !loading && !error && selectedStream);
 
+  const fsControlsHidden = Boolean(
+    isFullscreen &&
+      !isPipWindow &&
+      !fsControlsVisible &&
+      isPlaying &&
+      !isEnded &&
+      !loading &&
+      !error &&
+      !audioOnly &&
+      popover === "none"
+  );
+
+  const handleControlsPointerEnter = () => {
+    pointerOverControlsRef.current = true;
+    clearFsIdleTimer();
+    if (isFullscreen) setFsControlsVisible(true);
+  };
+
+  const handleControlsPointerLeave = () => {
+    pointerOverControlsRef.current = false;
+    scheduleFsHide();
+  };
+
   return (
     <>
       <div
         ref={stageRef}
         className={`player-backdrop ${minimized ? "minimized" : ""} ${
           isPipWindow ? "pip-window" : ""
+        } ${isFullscreen && !isPipWindow ? "fullscreen" : ""} ${
+          fsControlsHidden ? "fs-controls-hidden" : ""
         }`}
+        onMouseMove={handleStageMouseMove}
+        onMouseLeave={handleStageMouseLeave}
       >
         {!isPipWindow && !isFullscreen && (
           <div className="player-topbar">
@@ -1157,6 +1263,19 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
         <div className="player-stage-layout">
           <div className="player-video-column">
+            {isFullscreen && !isPipWindow && !showAudioDesk && (
+              <div className="player-fs-topbar">
+                <div className="player-fs-meta">
+                  <div className="player-fs-title">{resolved?.title ?? video.title}</div>
+                  <div className="player-fs-sub">
+                    {activeChannelName}
+                    {activeChapter ? ` · ${activeChapter.title}` : ""}
+                  </div>
+                </div>
+                {savedToast && <span className="pending-pill">{savedToast}</span>}
+              </div>
+            )}
+
             <div
               className="video-viewport"
               onClick={() => {
@@ -1462,17 +1581,27 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             </div>
 
             {popover === "speed" && (
-              <PlaybackSpeedDial
-                speed={speed}
-                onChange={(next) => {
-                  setSpeed(next);
-                  flashHud(`${next.toFixed(2)}x`);
-                }}
-              />
+              <div
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
+              >
+                <PlaybackSpeedDial
+                  speed={speed}
+                  onChange={(next) => {
+                    setSpeed(next);
+                    flashHud(`${next.toFixed(2)}x`);
+                  }}
+                />
+              </div>
             )}
 
             {popover === "quality" && resolved && (
-              <div className="player-popover" style={{ width: 204 }}>
+              <div
+                className="player-popover"
+                style={{ width: 204 }}
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
+              >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Video Quality
                 </div>
@@ -1503,6 +1632,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               <div
                 className="player-popover"
                 style={{ width: 244, maxHeight: 300, overflowY: "auto" }}
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
               >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Audio Track
@@ -1542,6 +1673,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               <div
                 className="player-popover"
                 style={{ width: 244, maxHeight: 300, overflowY: "auto" }}
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
               >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Subtitles / CC
@@ -1593,7 +1726,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "sleep" && (
-              <div className="player-popover" style={{ width: 224 }}>
+              <div
+                className="player-popover"
+                style={{ width: 224 }}
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
+              >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Sleep Timer
                 </div>
@@ -1641,7 +1779,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {popover === "save" && (
-              <div className="player-popover" style={{ width: 244 }}>
+              <div
+                className="player-popover"
+                style={{ width: 244 }}
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
+              >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
                   Save to Local Playlist
                 </div>
@@ -1670,7 +1813,11 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             )}
 
             {!isPipWindow && (
-              <div className="player-controls">
+              <div
+                className="player-controls"
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
+              >
                 <PlayerScrubber
                   currentTime={currentTime}
                   duration={duration}
