@@ -19,6 +19,7 @@ import {
   Loader2,
   Maximize,
   Minimize,
+  MoreHorizontal,
   Pause,
   PictureInPicture2,
   Play,
@@ -194,7 +195,7 @@ interface PlayerViewProps {
   onHistoryUpdated: () => void;
 }
 
-type PopoverType = "none" | "speed" | "quality" | "audio" | "subtitles" | "sleep" | "save";
+type PopoverType = "none" | "speed" | "quality" | "audio" | "subtitles" | "more";
 type DrawerTab = "chapters" | "queue" | "info";
 
 const FS_IDLE_HIDE_MS = 2200;
@@ -253,7 +254,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [fsControlsVisible, setFsControlsVisible] = useState(true);
 
   const [popover, setPopover] = useState<PopoverType>("none");
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  // Default closed in Cinema Dock mode so the video owns the viewport; user opens on demand
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("chapters");
   const [hudText, setHudText] = useState<string | null>(null);
   const [sleepTimer, setSleepTimer] = useState<SleepTimerState>({ mode: "off", endsAtMs: null });
@@ -576,7 +578,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
             bufferingGoal: 20,
             rebufferingGoal: 1.5,
             bufferBehind: 20,
-            // Prevent random-seek range fetches from prematurely timing out on slow CDN chunks
             stallThreshold: 3,
             stallSkip: 0.1,
             retryParameters: {
@@ -806,7 +807,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       const a = audioRef.current;
       if (!v) return;
       const maxDur = v.duration || duration || 0;
-      // Clamp 0.15s away from EOF so seeking near the end doesn't overshoot into an error/ended state
       const safeMax = maxDur > 0.3 ? maxDur - 0.15 : maxDur;
       const clamped = Math.min(safeMax, Math.max(0, seconds));
       v.currentTime = clamped;
@@ -901,6 +901,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     const next = !isFullscreen;
     setIsFullscreen(next);
     setFsControlsVisible(true);
+    if (next) setDrawerOpen(false);
     await bridge.windowControls.setFullscreen(next);
   }, [isFullscreen]);
 
@@ -1003,6 +1004,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       } else if (e.key === "Escape") {
         if (popover !== "none") {
           setPopover("none");
+        } else if (drawerOpen) {
+          setDrawerOpen(false);
         } else if (isPipWindow) {
           togglePipWindow();
         } else if (isFullscreen) {
@@ -1027,6 +1030,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     togglePipWindow,
     onMinimize,
     popover,
+    drawerOpen,
     isPipWindow,
     isFullscreen,
   ]);
@@ -1169,7 +1173,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
       !loading &&
       !error &&
       !audioOnly &&
-      popover === "none"
+      popover === "none" &&
+      !drawerOpen
   );
 
   const handleControlsPointerEnter = () => {
@@ -1183,11 +1188,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     scheduleFsHide();
   };
 
+  const drawerBadgeCount = chapters.length + queue.length;
+
   return (
     <>
       <div
         ref={stageRef}
-        className={`player-backdrop ${minimized ? "minimized" : ""} ${
+        className={`player-backdrop cinema-dock ${minimized ? "minimized" : ""} ${
           isPipWindow ? "pip-window" : ""
         } ${isFullscreen && !isPipWindow ? "fullscreen" : ""} ${
           fsControlsHidden ? "fs-controls-hidden" : ""
@@ -1195,84 +1202,72 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         onMouseMove={handleStageMouseMove}
         onMouseLeave={handleStageMouseLeave}
       >
-        {!isPipWindow && !isFullscreen && (
-          <div className="player-topbar">
-            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={onMinimize}
-                title="Minimize to Mini-Player (P)"
-              >
-                <ChevronDown size={15} />
-                Mini
-              </button>
-              {!showAudioDesk && (
-                <div style={{ minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 600,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {resolved?.title ?? video.title}
-                  </div>
-                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                    {activeChannelId && onOpenChannel ? (
-                      <button
-                        type="button"
-                        className="channel-inline-link"
-                        onClick={() => onOpenChannel(activeChannelId, activeChannelName)}
-                      >
-                        {activeChannelName}
-                      </button>
-                    ) : (
-                      activeChannelName
-                    )}
-                    {activeChapter ? ` · ${activeChapter.title}` : ""}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              {savedToast && <span className="pending-pill">{savedToast}</span>}
-              <button
-                type="button"
-                className={`btn btn-sm${drawerOpen ? " btn-primary" : ""}`}
-                onClick={() => setDrawerOpen((o) => !o)}
-              >
-                <ListMusic size={14} />
-                {drawerOpen ? "Hide Panel" : "Chapters / Queue"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={onClose}
-                title="Close Player"
-                aria-label="Close Player"
-              >
-                <X size={15} />
-              </button>
-            </div>
-          </div>
-        )}
-
         <div className="player-stage-layout">
           <div className="player-video-column">
-            {isFullscreen && !isPipWindow && !showAudioDesk && (
-              <div className="player-fs-topbar">
-                <div className="player-fs-meta">
-                  <div className="player-fs-title">{resolved?.title ?? video.title}</div>
-                  <div className="player-fs-sub">
-                    {activeChannelName}
-                    {activeChapter ? ` · ${activeChapter.title}` : ""}
-                  </div>
+            {/* Floating Cinema Top Pill (hidden in PiP; auto-hides in Fullscreen) */}
+            {!isPipWindow && (
+              <div
+                className="cinema-top-bar"
+                onMouseEnter={handleControlsPointerEnter}
+                onMouseLeave={handleControlsPointerLeave}
+              >
+                <div className="cinema-top-left">
+                  <button
+                    type="button"
+                    className="cinema-pill-btn"
+                    onClick={onMinimize}
+                    title="Minimize to Mini-Player (P)"
+                  >
+                    <ChevronDown size={15} />
+                    <span>Mini</span>
+                  </button>
+                  {!showAudioDesk && (
+                    <div className="cinema-title-chip">
+                      <span className="cinema-title-text">
+                        {resolved?.title ?? video.title}
+                      </span>
+                      <span className="cinema-sep">·</span>
+                      {activeChannelId && onOpenChannel ? (
+                        <button
+                          type="button"
+                          className="cinema-channel-link"
+                          onClick={() => onOpenChannel(activeChannelId, activeChannelName)}
+                        >
+                          {activeChannelName}
+                        </button>
+                      ) : (
+                        <span className="cinema-channel-text">{activeChannelName}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {savedToast && <span className="pending-pill">{savedToast}</span>}
+
+                <div className="cinema-top-right">
+                  {savedToast && <span className="pending-pill">{savedToast}</span>}
+                  {!isFullscreen && (
+                    <button
+                      type="button"
+                      className={`cinema-pill-btn${drawerOpen ? " active" : ""}`}
+                      onClick={() => setDrawerOpen((o) => !o)}
+                      aria-expanded={drawerOpen}
+                    >
+                      <ListMusic size={14} />
+                      <span>Drawer</span>
+                      {drawerBadgeCount > 0 && (
+                        <span className="cinema-count-badge mono">{drawerBadgeCount}</span>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="cinema-icon-btn"
+                    onClick={onClose}
+                    title="Close Player"
+                    aria-label="Close Player"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1281,6 +1276,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               onClick={() => {
                 if (popover !== "none") {
                   setPopover("none");
+                } else if (drawerOpen) {
+                  setDrawerOpen(false);
                 } else if (!loading && !error) {
                   togglePlay();
                 }
@@ -1389,7 +1386,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     onError={(e) => {
                       if (!useDashMode) {
                         const mediaErr = e.currentTarget.error;
-                        // Ignore user/seek aborts (code 1 = MEDIA_ERR_ABORTED)
                         if (mediaErr && mediaErr.code === 1) return;
                         if (!triggerMidVideoRecoveryRef.current()) {
                           setError("Playback was interrupted. Click Retry to resume.");
@@ -1555,7 +1551,15 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     <div style={{ fontSize: 17, fontWeight: 600, lineHeight: 1.35 }}>
                       {resolved?.title ?? video.title}
                     </div>
-                    <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap", justifyContent: "center" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: 8,
+                        marginTop: 6,
+                        flexWrap: "wrap",
+                        justifyContent: "center",
+                      }}
+                    >
                       <button
                         type="button"
                         className="btn btn-primary"
@@ -1725,17 +1729,57 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
               </div>
             )}
 
-            {popover === "sleep" && (
+            {popover === "more" && (
               <div
-                className="player-popover"
-                style={{ width: 224 }}
+                className="player-popover cinema-more-popover"
+                style={{ width: 256 }}
                 onMouseEnter={handleControlsPointerEnter}
                 onMouseLeave={handleControlsPointerLeave}
               >
                 <div className="panel-title" style={{ marginBottom: 8 }}>
-                  Sleep Timer
+                  Playback Options
                 </div>
                 <div className="row-list">
+                  <button
+                    type="button"
+                    className={`chapter-row ${audioOnly ? "active" : ""}`}
+                    onClick={() => {
+                      setAudioOnly((prev) => {
+                        const next = !prev;
+                        flashHud(next ? "Audio Only" : "Video Mode");
+                        return next;
+                      });
+                      setPopover("none");
+                    }}
+                  >
+                    <span className="cinema-menu-item">
+                      <Headphones size={14} /> Audio-Only Mode
+                    </span>
+                    <span className="mono" style={{ fontSize: 10.5, color: "#a1a1aa" }}>
+                      {audioOnly ? "ON" : "OFF"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="chapter-row"
+                    onClick={() => {
+                      void togglePipWindow();
+                      setPopover("none");
+                    }}
+                  >
+                    <span className="cinema-menu-item">
+                      <PictureInPicture2 size={14} /> Always-on-Top PiP
+                    </span>
+                    <span className="mono" style={{ fontSize: 10.5, color: "#a1a1aa" }}>
+                      Shift+P
+                    </span>
+                  </button>
+
+                  <div className="cinema-popover-sep" />
+                  <div className="panel-title" style={{ marginBottom: 4, marginTop: 2 }}>
+                    Sleep Timer
+                  </div>
                   {[15, 30, 45, 60].map((mins) => (
                     <button
                       type="button"
@@ -1774,265 +1818,232 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                       <span style={{ color: "#a1a1aa" }}>Cancel timer</span>
                     </button>
                   )}
-                </div>
-              </div>
-            )}
 
-            {popover === "save" && (
-              <div
-                className="player-popover"
-                style={{ width: 244 }}
-                onMouseEnter={handleControlsPointerEnter}
-                onMouseLeave={handleControlsPointerLeave}
-              >
-                <div className="panel-title" style={{ marginBottom: 8 }}>
-                  Save to Local Playlist
-                </div>
-                {localPlaylists.length === 0 ? (
-                  <div style={{ fontSize: 12, color: "#a1a1aa" }}>
-                    Create a local playlist in the Playlists tab first.
+                  <div className="cinema-popover-sep" />
+                  <div className="panel-title" style={{ marginBottom: 4, marginTop: 2 }}>
+                    Save to Playlist
                   </div>
-                ) : (
-                  <div className="row-list">
-                    {localPlaylists.map((lp) => (
+                  {localPlaylists.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "#a1a1aa", padding: "4px 8px" }}>
+                      No local playlists yet.
+                    </div>
+                  ) : (
+                    localPlaylists.map((lp) => (
                       <button
                         type="button"
                         key={lp.id}
                         className="chapter-row"
                         onClick={() => handleSaveToLocalPlaylist(lp.id, lp.name)}
                       >
-                        <span>{lp.name}</span>
+                        <span className="cinema-menu-item">
+                          <BookmarkPlus size={13} /> {lp.name}
+                        </span>
                         <span className="mono" style={{ fontSize: 11, color: "#a1a1aa" }}>
                           {lp.videoCount}
                         </span>
                       </button>
-                    ))}
-                  </div>
-                )}
+                    ))
+                  )}
+                </div>
               </div>
             )}
 
+            {/* Floating Cinema Control Dock */}
             {!isPipWindow && (
               <div
-                className="player-controls"
+                className="cinema-dock-wrap"
                 onMouseEnter={handleControlsPointerEnter}
                 onMouseLeave={handleControlsPointerLeave}
               >
-                <PlayerScrubber
-                  currentTime={currentTime}
-                  duration={duration}
-                  bufferedTime={bufferedTime}
-                  chapters={chapters}
-                  onSeek={seekTo}
-                />
+                <div className="cinema-dock-bar">
+                  <PlayerScrubber
+                    currentTime={currentTime}
+                    duration={duration}
+                    bufferedTime={bufferedTime}
+                    chapters={chapters}
+                    onSeek={seekTo}
+                  />
 
-                <div className="controls-row">
-                  <div className="controls-group">
-                    <button
-                      type="button"
-                      className="ctrl-btn"
-                      onClick={handlePreviousTrack}
-                      title="Previous / Restart (Shift+B)"
-                      aria-label="Previous or restart"
-                    >
-                      <SkipBack size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="ctrl-btn"
-                      onClick={togglePlay}
-                      title="Play / Pause (Space)"
-                      aria-label={isPlaying ? "Pause" : "Play"}
-                    >
-                      {isPlaying ? <Pause size={17} /> : <Play size={17} />}
-                    </button>
-                    {queue.length > 0 && (
+                  <div className="controls-row">
+                    <div className="controls-group">
                       <button
                         type="button"
                         className="ctrl-btn"
-                        onClick={onPlayNext}
-                        title="Play Next (Shift+N)"
-                        aria-label="Play Next"
+                        onClick={handlePreviousTrack}
+                        title="Previous / Restart (Shift+B)"
+                        aria-label="Previous or restart"
                       >
-                        <SkipForward size={16} />
+                        <SkipBack size={16} />
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className="ctrl-btn"
-                      onClick={() => setMuted((m) => !m)}
-                      title="Mute (M)"
-                      aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
-                    >
-                      {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
-                    </button>
-                    <input
-                      type="range"
-                      className="player-volume-slider"
-                      aria-label="Volume"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={muted ? 0 : volume}
-                      onChange={(e) => {
-                        setMuted(false);
-                        setVolume(Number(e.target.value));
-                      }}
-                    />
-
-                    <span className="mono" style={{ fontSize: 12, color: "#a1a1aa", marginLeft: 6 }}>
-                      {formatPlayerTime(currentTime)} / {formatPlayerTime(duration)}
-                    </span>
-                  </div>
-
-                  <div className="controls-group">
-                    <button
-                      type="button"
-                      className={`ctrl-btn ${skipSilence ? "active" : ""}`}
-                      aria-pressed={skipSilence}
-                      aria-label="Skip Silence"
-                      onClick={() => {
-                        setSkipSilence((prev) => {
-                          const next = !prev;
-                          flashHud(next ? "Skip Silence · On" : "Skip Silence · Off");
-                          return next;
-                        });
-                      }}
-                      title={skipSilence ? "Skip Silence (On)" : "Skip Silence (Off)"}
-                    >
-                      <AudioLines size={14} />
-                      {isSkippingNow && <span className="silence-pulse-dot" />}
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`ctrl-btn mono ${popover === "speed" ? "active" : ""}`}
-                      onClick={() => setPopover((p) => (p === "speed" ? "none" : "speed"))}
-                      title="Playback Speed (< / >)"
-                    >
-                      <Gauge size={14} />
-                      {speed.toFixed(2)}x
-                    </button>
-
-                    {audioTracks.length > 1 && (
                       <button
                         type="button"
-                        className={`ctrl-btn ${popover === "audio" ? "active" : ""}`}
-                        onClick={() => setPopover((p) => (p === "audio" ? "none" : "audio"))}
-                        title="Audio Language"
+                        className="ctrl-btn cinema-play-btn"
+                        onClick={togglePlay}
+                        title="Play / Pause (Space)"
+                        aria-label={isPlaying ? "Pause" : "Play"}
                       >
-                        <Languages size={14} />
-                        <span
-                          style={{
-                            maxWidth: 64,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {selectedAudioTrack?.languageCode?.split("-")[0]?.toUpperCase() ||
-                            (selectedAudioTrack
-                              ? audioTrackDisplayLabel(selectedAudioTrack)
-                              : "Audio")}
-                        </span>
+                        {isPlaying ? <Pause size={17} /> : <Play size={17} />}
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className={`ctrl-btn ${
-                        selectedSubtitle !== null || popover === "subtitles" ? "active" : ""
-                      }`}
-                      onClick={() =>
-                        setPopover((p) => (p === "subtitles" ? "none" : "subtitles"))
-                      }
-                      title="Subtitles / Captions (C)"
-                      aria-label="Subtitles and Captions"
-                    >
-                      <Subtitles size={15} />
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`ctrl-btn mono ${popover === "quality" ? "active" : ""}`}
-                      onClick={() => setPopover((p) => (p === "quality" ? "none" : "quality"))}
-                      title="Video Quality"
-                    >
-                      <SlidersHorizontal size={14} />
-                      {selectedStream ? `${selectedStream.height}p` : "Auto"}
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`ctrl-btn ${audioOnly ? "active" : ""}`}
-                      aria-pressed={audioOnly}
-                      aria-label="Audio-Only Mode"
-                      onClick={() => {
-                        setAudioOnly((prev) => {
-                          const next = !prev;
-                          flashHud(next ? "Audio Only" : "Video Mode");
-                          return next;
-                        });
-                      }}
-                      title="Audio-Only Mode"
-                    >
-                      <Headphones size={14} />
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`ctrl-btn ${
-                        sleepTimer.mode !== "off" || popover === "sleep" ? "active" : ""
-                      }`}
-                      onClick={() => setPopover((p) => (p === "sleep" ? "none" : "sleep"))}
-                      title="Sleep Timer"
-                      aria-label="Sleep Timer"
-                    >
-                      <Clock size={14} />
-                      {sleepTimer.mode === "duration" && (
-                        <span className="mono">{formatCountdown(sleepRemainingMs)}</span>
+                      {queue.length > 0 && (
+                        <button
+                          type="button"
+                          className="ctrl-btn"
+                          onClick={onPlayNext}
+                          title="Play Next (Shift+N)"
+                          aria-label="Play Next"
+                        >
+                          <SkipForward size={16} />
+                        </button>
                       )}
-                      {sleepTimer.mode === "end_of_video" && <span>End</span>}
-                    </button>
 
-                    <button
-                      type="button"
-                      className={`ctrl-btn ${popover === "save" ? "active" : ""}`}
-                      onClick={() => setPopover((p) => (p === "save" ? "none" : "save"))}
-                      title="Save to Local Playlist"
-                      aria-label="Save to Local Playlist"
-                    >
-                      <BookmarkPlus size={15} />
-                    </button>
+                      <button
+                        type="button"
+                        className="ctrl-btn"
+                        onClick={() => setMuted((m) => !m)}
+                        title="Mute (M)"
+                        aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
+                      >
+                        {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                      </button>
+                      <input
+                        type="range"
+                        className="player-volume-slider"
+                        aria-label="Volume"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={muted ? 0 : volume}
+                        onChange={(e) => {
+                          setMuted(false);
+                          setVolume(Number(e.target.value));
+                        }}
+                      />
 
-                    <button
-                      type="button"
-                      className="ctrl-btn"
-                      onClick={togglePipWindow}
-                      title="Always-on-Top PiP Window (Shift+P)"
-                      aria-label="Always-on-Top Picture-in-Picture"
-                    >
-                      <PictureInPicture2 size={15} />
-                    </button>
+                      <span className="mono cinema-time-readout">
+                        {formatPlayerTime(currentTime)} / {formatPlayerTime(duration)}
+                      </span>
+                    </div>
 
-                    <button
-                      type="button"
-                      className="ctrl-btn"
-                      onClick={toggleFullscreen}
-                      title="Fullscreen (F)"
-                      aria-label={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
-                    >
-                      {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
-                    </button>
+                    <div className="controls-group">
+                      <button
+                        type="button"
+                        className={`ctrl-btn ${skipSilence ? "active" : ""}`}
+                        aria-pressed={skipSilence}
+                        aria-label="Skip Silence"
+                        onClick={() => {
+                          setSkipSilence((prev) => {
+                            const next = !prev;
+                            flashHud(next ? "Skip Silence · On" : "Skip Silence · Off");
+                            return next;
+                          });
+                        }}
+                        title={skipSilence ? "Skip Silence (On)" : "Skip Silence (Off)"}
+                      >
+                        <AudioLines size={14} />
+                        {isSkippingNow && <span className="silence-pulse-dot" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`ctrl-btn mono ${popover === "speed" ? "active" : ""}`}
+                        onClick={() => setPopover((p) => (p === "speed" ? "none" : "speed"))}
+                        title="Playback Speed (< / >)"
+                      >
+                        <Gauge size={14} />
+                        {speed.toFixed(2)}x
+                      </button>
+
+                      {audioTracks.length > 1 && (
+                        <button
+                          type="button"
+                          className={`ctrl-btn ${popover === "audio" ? "active" : ""}`}
+                          onClick={() => setPopover((p) => (p === "audio" ? "none" : "audio"))}
+                          title="Audio Language"
+                        >
+                          <Languages size={14} />
+                          <span
+                            style={{
+                              maxWidth: 54,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {selectedAudioTrack?.languageCode?.split("-")[0]?.toUpperCase() ||
+                              (selectedAudioTrack
+                                ? audioTrackDisplayLabel(selectedAudioTrack)
+                                : "Audio")}
+                          </span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className={`ctrl-btn ${
+                          selectedSubtitle !== null || popover === "subtitles" ? "active" : ""
+                        }`}
+                        onClick={() =>
+                          setPopover((p) => (p === "subtitles" ? "none" : "subtitles"))
+                        }
+                        title="Subtitles / Captions (C)"
+                        aria-label="Subtitles and Captions"
+                      >
+                        <Subtitles size={15} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`ctrl-btn mono ${popover === "quality" ? "active" : ""}`}
+                        onClick={() => setPopover((p) => (p === "quality" ? "none" : "quality"))}
+                        title="Video Quality"
+                      >
+                        <SlidersHorizontal size={14} />
+                        {selectedStream ? `${selectedStream.height}p` : "Auto"}
+                      </button>
+
+                      {sleepTimer.mode !== "off" && (
+                        <button
+                          type="button"
+                          className="ctrl-btn active mono"
+                          onClick={() => setPopover((p) => (p === "more" ? "none" : "more"))}
+                          title="Sleep Timer Active"
+                        >
+                          <Clock size={13} />
+                          {sleepTimer.mode === "duration"
+                            ? formatCountdown(sleepRemainingMs)
+                            : "End"}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className={`ctrl-btn ${popover === "more" ? "active" : ""}`}
+                        onClick={() => setPopover((p) => (p === "more" ? "none" : "more"))}
+                        title="More Playback Options (Audio-Only, PiP, Sleep, Save)"
+                        aria-label="More Playback Options"
+                      >
+                        <MoreHorizontal size={16} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="ctrl-btn"
+                        onClick={toggleFullscreen}
+                        title="Fullscreen (F)"
+                        aria-label={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
+                      >
+                        {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
             )}
           </div>
 
+          {/* Slide-over Frosted Glass Drawer (Chapters / Queue / Info) */}
           {drawerOpen && !isPipWindow && !isFullscreen && (
-            <aside className="player-drawer">
+            <aside className="player-drawer cinema-drawer">
               <div className="drawer-tabs">
                 <button
                   type="button"
