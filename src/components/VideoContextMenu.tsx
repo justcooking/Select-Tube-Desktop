@@ -63,8 +63,8 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
 
   if (!target) return null;
 
-  const menuWidth = 224;
-  const estHeight = 260 + Math.min(localPlaylists.length, 4) * 32;
+  const menuWidth = 232;
+  const estHeight = 268 + Math.min(localPlaylists.length, 6) * 33;
   const left =
     typeof window !== "undefined"
       ? Math.min(target.x, Math.max(8, window.innerWidth - menuWidth - 12))
@@ -81,10 +81,12 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
       ref={menuRef}
       className="context-menu"
       style={{ left, top, width: menuWidth }}
+      role="menu"
       onClick={(e) => e.stopPropagation()}
     >
       <button
         type="button"
+        role="menuitem"
         className="context-menu-item"
         onClick={() => {
           onPlay(v);
@@ -97,6 +99,7 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
 
       <button
         type="button"
+        role="menuitem"
         className="context-menu-item"
         onClick={() => {
           onPlayAudioOnly(v);
@@ -109,6 +112,7 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
 
       <button
         type="button"
+        role="menuitem"
         className="context-menu-item"
         onClick={() => {
           onPlayNext(v);
@@ -121,6 +125,7 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
 
       <button
         type="button"
+        role="menuitem"
         className="context-menu-item"
         onClick={() => {
           onAddToQueue(v);
@@ -134,6 +139,7 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
       {v.channelId && onOpenChannel && (
         <button
           type="button"
+          role="menuitem"
           className="context-menu-item"
           onClick={() => {
             onOpenChannel(v.channelId, v.channelName);
@@ -147,6 +153,7 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
 
       <button
         type="button"
+        role="menuitem"
         className="context-menu-item"
         onClick={() => {
           onCopyLink(v);
@@ -167,6 +174,7 @@ export const VideoContextMenu: React.FC<VideoContextMenuProps> = ({
             <button
               key={lp.id}
               type="button"
+              role="menuitem"
               className="context-menu-item"
               onClick={() => {
                 onSaveToPlaylist(v, lp.id, lp.name);

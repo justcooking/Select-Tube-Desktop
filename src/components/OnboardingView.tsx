@@ -93,40 +93,23 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     <div className="onboarding-wrap">
       <div className="onboarding-card">
         <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              marginBottom: 12,
-            }}
-          >
+          <div className="onboarding-kicker-row">
             <BrandLogo size={32} />
-            <div
-              style={{
-                fontSize: 11,
-                letterSpacing: "0.14em",
-                textTransform: "uppercase",
-                color: "var(--text-secondary)",
-              }}
-            >
-              Initial Setup Batch
-            </div>
+            <span className="onboarding-kicker mono">Initial Setup Batch</span>
           </div>
-          <h1 className="page-title" style={{ fontSize: 24 }}>
+          <h1 className="page-title" style={{ fontSize: 25 }}>
             Only the channels you chose.
           </h1>
-          <p className="page-subtitle" style={{ marginTop: 6, fontSize: 13 }}>
+          <p className="page-subtitle" style={{ marginTop: 7, fontSize: 13 }}>
             Add your initial curated channels now—they activate immediately. Any channel you add
             after setup enters a <strong>2-hour cooling-off lock</strong> to prevent impulse
             subscriptions.
           </p>
         </div>
 
-        <form onSubmit={handleResolveOrSearch} style={{ display: "flex", gap: 8 }}>
+        <form onSubmit={handleResolveOrSearch} className="onboarding-search-row">
           <input
             className="input"
-            style={{ flex: 1 }}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Paste channel URL, @handle (e.g. @3blue1brown), or search..."
@@ -140,7 +123,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         {error && <div className="error-banner">{error}</div>}
 
         {results.length > 0 && (
-          <div className="row-list" style={{ maxHeight: 200, overflowY: "auto" }}>
+          <div className="row-list" style={{ maxHeight: 204, overflowY: "auto" }}>
             {results.map((ch) => {
               const added = addedIds.has(ch.channelId);
               return (
@@ -155,6 +138,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                     </div>
                   </div>
                   <button
+                    type="button"
                     className={`btn btn-sm ${added ? "" : "btn-primary"}`}
                     disabled={added}
                     onClick={() => handleAddImmediate(ch)}
@@ -182,7 +166,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               No channels added yet. You can also skip and add channels later.
             </div>
           ) : (
-            <div className="row-list" style={{ maxHeight: 170, overflowY: "auto" }}>
+            <div className="row-list" style={{ maxHeight: 174, overflowY: "auto" }}>
               {channels.map((ch) => (
                 <div key={ch.channelId} className="list-row">
                   <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
@@ -190,8 +174,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                     <span style={{ fontSize: 13, fontWeight: 500 }}>{ch.name}</span>
                   </div>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => handleRemove(ch.channelId)}
+                    aria-label={`Remove ${ch.name}`}
                   >
                     <Trash2 size={13} />
                   </button>
@@ -201,19 +187,11 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           )}
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            paddingTop: 10,
-            borderTop: "1px solid var(--hairline)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-secondary)" }}>
-            <ShieldCheck size={14} /> 100% private & local · No account required
+        <div className="onboarding-footer">
+          <div className="onboarding-privacy-note">
+            <ShieldCheck size={14} /> 100% private &amp; local · No account required
           </div>
-          <button className="btn btn-primary" onClick={onComplete}>
+          <button type="button" className="btn btn-primary" onClick={onComplete}>
             Enter SelectTube <ArrowRight size={14} />
           </button>
         </div>

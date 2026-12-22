@@ -40,9 +40,8 @@ export const Titlebar: React.FC<TitlebarProps> = ({
 
       <div className="titlebar-center">
         <form
-          className="quick-url-form"
+          className={`quick-url-form${hintError ? " is-error" : ""}`}
           onSubmit={handleSubmit}
-          style={hintError ? { borderColor: "var(--text-primary)" } : undefined}
         >
           <Link2 size={13} color="var(--text-muted)" />
           <input
@@ -60,30 +59,47 @@ export const Titlebar: React.FC<TitlebarProps> = ({
 
       <div className="titlebar-actions">
         <button
+          type="button"
           className="win-btn"
           onClick={onToggleTheme}
-          title={theme === "dark" ? "Switch to Warm Parchment Light" : "Switch to Cinema-Dark"}
+          title={
+            theme === "dark"
+              ? "Switch to Warm Parchment Light"
+              : "Switch to Cinema-Dark Matte Glass"
+          }
+          aria-label={
+            theme === "dark"
+              ? "Switch to Warm Parchment Light"
+              : "Switch to Cinema-Dark Matte Glass"
+          }
         >
           {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
         </button>
+        <span className="titlebar-divider" aria-hidden="true" />
         <button
+          type="button"
           className="win-btn"
           onClick={() => bridge.windowControls.minimize()}
           title="Minimize"
+          aria-label="Minimize"
         >
           <Minus size={14} />
         </button>
         <button
+          type="button"
           className="win-btn"
           onClick={() => bridge.windowControls.toggleMaximize()}
           title="Maximize"
+          aria-label="Maximize"
         >
-          <Square size={12} />
+          <Square size={11} />
         </button>
         <button
+          type="button"
           className="win-btn close"
           onClick={() => bridge.windowControls.close()}
           title="Close"
+          aria-label="Close"
         >
           <X size={15} />
         </button>

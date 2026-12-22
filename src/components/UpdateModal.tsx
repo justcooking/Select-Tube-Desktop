@@ -50,47 +50,25 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       }}
     >
       <div
-        className="modal-card"
-        style={{ maxWidth: 440 }}
+        className="modal-card update-modal-card"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="update-modal-title"
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: 12,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 8,
-                background: "var(--surface-2)",
-                border: "1px solid var(--hairline-strong)",
-                display: "grid",
-                placeItems: "center",
-                flexShrink: 0,
-              }}
-            >
+        <div className="update-modal-header">
+          <div className="update-modal-title-group">
+            <div className="update-badge-icon">
               <Sparkles size={16} />
             </div>
             <div>
               <h2
                 id="update-modal-title"
-                style={{ fontSize: 15, fontWeight: 600, margin: 0 }}
+                style={{ fontSize: 15.5, fontWeight: 600, margin: 0, letterSpacing: "-0.01em" }}
               >
                 New Update Available
               </h2>
-              <div
-                className="mono"
-                style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 2 }}
-              >
+              <div className="update-version-pill mono">
                 v{update.currentVersion} → v{update.version}
               </div>
             </div>
@@ -111,23 +89,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           Here&apos;s what changed in this update:
         </div>
 
-        <ul
-          style={{
-            margin: 0,
-            padding: "12px 14px 12px 28px",
-            borderRadius: 8,
-            background: "var(--surface-2)",
-            border: "1px solid var(--hairline)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 7,
-            fontSize: 12.5,
-            lineHeight: 1.45,
-            color: "var(--text-primary)",
-            maxHeight: 220,
-            overflowY: "auto",
-          }}
-        >
+        <ul className="update-notes-list">
           {notes.map((line, i) => (
             <li key={i}>{line}</li>
           ))}
@@ -135,7 +97,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
         {error && <div className="error-banner">{error}</div>}
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <div className="update-modal-actions">
           <button
             type="button"
             className="btn btn-ghost"
@@ -156,7 +118,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </>
             ) : (
               <>
-                <Download size={14} /> Update & Restart
+                <Download size={14} /> Update &amp; Restart
               </>
             )}
           </button>
