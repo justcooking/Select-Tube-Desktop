@@ -120,26 +120,12 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       </div>
 
-      <form
-        onSubmit={handleSubmit}
-        style={{ display: "flex", gap: 8, marginBottom: 14 }}
-      >
-        <div style={{ position: "relative", flex: 1 }}>
-          <Search
-            size={14}
-            style={{
-              position: "absolute",
-              left: 12,
-              top: "50%",
-              transform: "translateY(-50%)",
-              color: "var(--text-muted)",
-              pointerEvents: "none",
-            }}
-          />
+      <form onSubmit={handleSubmit} className="search-bar-form">
+        <div className="search-input-wrap">
+          <Search size={14} className="search-input-icon" />
           <input
             ref={inputRef}
-            className="input"
-            style={{ width: "100%", paddingLeft: 34, paddingRight: query ? 32 : 12 }}
+            className={`input search-input-field${query ? " has-clear" : ""}`}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
@@ -152,19 +138,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
           {query && (
             <button
               type="button"
+              className="search-clear-btn"
               onClick={() => setQuery("")}
               title="Clear search"
-              style={{
-                position: "absolute",
-                right: 8,
-                top: "50%",
-                transform: "translateY(-50%)",
-                color: "var(--text-muted)",
-                display: "grid",
-                placeItems: "center",
-                width: 22,
-                height: 22,
-              }}
+              aria-label="Clear search"
             >
               <X size={13} />
             </button>
@@ -183,6 +160,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       {activeChannels.length > 0 && (
         <div className="pill-strip">
           <button
+            type="button"
             className={`pill ${selectedChannelId === "all" ? "active" : ""}`}
             onClick={() => setSelectedChannelId("all")}
           >
@@ -190,6 +168,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           </button>
           {activeChannels.map((ch) => (
             <button
+              type="button"
               key={ch.channelId}
               className={`pill ${selectedChannelId === ch.channelId ? "active" : ""}`}
               onClick={() =>
@@ -221,6 +200,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             channels.
           </div>
           <button
+            type="button"
             className="btn btn-primary"
             style={{ marginTop: 6 }}
             onClick={onGoToChannels}
@@ -260,6 +240,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           </div>
           {selectedChannelId !== "all" && (
             <button
+              type="button"
               className="btn btn-sm"
               style={{ marginTop: 6 }}
               onClick={() => setSelectedChannelId("all")}
@@ -270,10 +251,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       ) : (
         <>
-          <div
-            className="mono"
-            style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 12 }}
-          >
+          <div className="search-results-meta mono">
             {results.length} result{results.length === 1 ? "" : "s"}
           </div>
           <div className="video-grid">
@@ -296,6 +274,12 @@ export const SearchView: React.FC<SearchViewProps> = ({
                     onOpenVideoMenu(item, e);
                   }}
                   onClick={() => onPlayVideo(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onPlayVideo(item);
+                    }
+                  }}
                 >
                   <div className="thumb-wrap">
                     <img
@@ -334,6 +318,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
+                          type="button"
                           className="btn btn-ghost btn-sm"
                           title="Play Next"
                           onClick={() => onAddToQueue(item, true)}
@@ -341,6 +326,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                           <ListStart size={14} />
                         </button>
                         <button
+                          type="button"
                           className="btn btn-ghost btn-sm"
                           title="Add to Queue"
                           onClick={() => onAddToQueue(item, false)}
@@ -348,6 +334,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                           <ListPlus size={14} />
                         </button>
                         <button
+                          type="button"
                           className="btn btn-ghost btn-sm"
                           title="More options"
                           onClick={(e) => onOpenVideoMenu(item, e)}

@@ -7,7 +7,6 @@ import {
   ListVideo,
   Loader2,
   MoreVertical,
-  Play,
   Plus,
   Radio,
   Trash2,
@@ -218,13 +217,13 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
   return (
     <div>
       <div style={{ marginBottom: 14 }}>
-        <button className="btn btn-ghost btn-sm" onClick={onBack}>
+        <button type="button" className="btn btn-sm" onClick={onBack}>
           <ArrowLeft size={14} /> Back
         </button>
       </div>
 
-      {/* Banner + Profile Header */}
-      <div className="panel" style={{ padding: 0, overflow: "hidden" }}>
+      {/* Banner + Frosted Profile Header */}
+      <div className="panel channel-hero-panel">
         {profile?.bannerUrl ? (
           <div className="channel-banner">
             <img src={profile.bannerUrl} alt={displayName} referrerPolicy="no-referrer" />
@@ -233,18 +232,10 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
           <div className="channel-banner channel-banner-fallback" />
         )}
 
-        <div style={{ padding: "18px 20px" }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 16,
-              flexWrap: "wrap",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
-              <div className="channel-avatar" style={{ width: 60, height: 60, fontSize: 22 }}>
+        <div className="channel-hero-body">
+          <div className="channel-hero-row">
+            <div className="channel-hero-identity">
+              <div className="channel-avatar channel-hero-avatar">
                 {avatarSrc ? (
                   <img src={avatarSrc} alt={displayName} referrerPolicy="no-referrer" />
                 ) : (
@@ -252,15 +243,15 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                 )}
               </div>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 19, fontWeight: 600 }}>{displayName}</div>
-                <div className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                <div className="channel-hero-name">{displayName}</div>
+                <div className="channel-hero-meta mono">
                   {[profile?.handle || storedChannel?.handle, subText].filter(Boolean).join(" · ") ||
                     canonicalId}
                 </div>
               </div>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="channel-hero-actions">
               {storedChannel && (
                 <CategorySelect
                   categories={categories}
@@ -277,7 +268,7 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                   <span className="pending-pill">
                     <Check size={12} /> Approved
                   </span>
-                  <button className="btn btn-ghost btn-sm" onClick={handleRemoveChannel}>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={handleRemoveChannel}>
                     <Trash2 size={13} /> Remove
                   </button>
                 </>
@@ -286,12 +277,13 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                   <span className="pending-pill mono">
                     <Clock size={12} /> {formatCountdown(storedChannel.activatesAt - now)}
                   </span>
-                  <button className="btn btn-ghost btn-sm" onClick={handleRemoveChannel}>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={handleRemoveChannel}>
                     Cancel
                   </button>
                 </>
               ) : (
                 <button
+                  type="button"
                   className="btn btn-primary btn-sm"
                   disabled={loadingProfile}
                   onClick={handleApproveChannel}
@@ -304,16 +296,17 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
 
           {profile?.description && (
             <div
+              className={`channel-description${descExpanded ? " expanded" : ""}`}
+              role="button"
+              tabIndex={0}
               onClick={() => setDescExpanded((e) => !e)}
-              style={{
-                marginTop: 12,
-                fontSize: 12.5,
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-                whiteSpace: descExpanded ? "pre-wrap" : "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setDescExpanded((prev) => !prev);
+                }
               }}
+              title={descExpanded ? "Click to collapse description" : "Click to expand description"}
             >
               {profile.description}
             </div>
@@ -339,6 +332,7 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
           <div className="pill-strip">
             {availableTabs.map((t) => (
               <button
+                type="button"
                 key={t.key}
                 className={`pill ${tab === t.key ? "active" : ""}`}
                 onClick={() => setTab(t.key)}
@@ -375,6 +369,12 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                       role="button"
                       tabIndex={0}
                       onClick={() => onOpenPlaylist?.(pl.playlistId)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onOpenPlaylist?.(pl.playlistId);
+                        }
+                      }}
                     >
                       <div className="thumb-wrap">
                         {pl.thumbnailUrl ? (
@@ -396,8 +396,8 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                   ))}
                 </div>
                 {nextCursor && (
-                  <div style={{ display: "flex", justifyContent: "center", marginTop: 20 }}>
-                    <button className="btn" disabled={loadingMore} onClick={handleLoadMore}>
+                  <div style={{ display: "flex", justifyContent: "center", marginTop: 22 }}>
+                    <button type="button" className="btn" disabled={loadingMore} onClick={handleLoadMore}>
                       {loadingMore ? <Loader2 size={14} className="spin" /> : null}
                       {loadingMore ? "Loading..." : "Load More"}
                     </button>
@@ -426,6 +426,12 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                       onOpenVideoMenu(item, e);
                     }}
                     onClick={() => onPlayVideo(item)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onPlayVideo(item);
+                      }
+                    }}
                   >
                     <div className={tab === "shorts" ? "thumb-wrap short-thumb" : "thumb-wrap"}>
                       {(() => {
@@ -473,6 +479,7 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <button
+                            type="button"
                             className="btn btn-ghost btn-sm"
                             title="Add to Queue"
                             onClick={() => onAddToQueue(item, false)}
@@ -480,6 +487,7 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
                             <ListPlus size={14} />
                           </button>
                           <button
+                            type="button"
                             className="btn btn-ghost btn-sm"
                             title="More options"
                             onClick={(e) => onOpenVideoMenu(item, e)}
@@ -494,8 +502,8 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
               </div>
 
               {nextCursor && (
-                <div style={{ display: "flex", justifyContent: "center", marginTop: 20 }}>
-                  <button className="btn" disabled={loadingMore} onClick={handleLoadMore}>
+                <div style={{ display: "flex", justifyContent: "center", marginTop: 22 }}>
+                  <button type="button" className="btn" disabled={loadingMore} onClick={handleLoadMore}>
                     {loadingMore ? <Loader2 size={14} className="spin" /> : null}
                     {loadingMore ? "Loading..." : "Load More"}
                   </button>

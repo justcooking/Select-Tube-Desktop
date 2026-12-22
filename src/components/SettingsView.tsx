@@ -260,7 +260,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div style={{ maxWidth: 740 }}>
+    <div className="settings-stack">
       <div className="page-header">
         <div>
           <h1 className="page-title">Settings</h1>
@@ -277,23 +277,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       <div className="panel">
-        <div className="panel-title">Appearance & Feed</div>
+        <div className="panel-title">Appearance &amp; Feed</div>
         <div className="row-list">
           <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Surface Theme</div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <div className="setting-row-meta">
+              <div className="setting-row-title">Surface Theme</div>
+              <div className="setting-row-desc">
                 Cinema-Dark or Warm Parchment light mode.
               </div>
             </div>
-            <div style={{ display: "flex", gap: 6 }}>
+            <div className="glass-segment" role="group" aria-label="Surface theme">
               <button
+                type="button"
                 className={`btn btn-sm ${settings.theme === "dark" ? "btn-primary" : ""}`}
                 onClick={() => update("theme", "dark")}
               >
                 Cinema-Dark
               </button>
               <button
+                type="button"
                 className={`btn btn-sm ${settings.theme === "light" ? "btn-primary" : ""}`}
                 onClick={() => update("theme", "light")}
               >
@@ -303,13 +305,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Filter YouTube Shorts</div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <div className="setting-row-meta">
+              <div className="setting-row-title">Filter YouTube Shorts</div>
+              <div className="setting-row-desc">
                 Hide vertical short-form clips from your subscription feed.
               </div>
             </div>
             <button
+              type="button"
               className={`btn btn-sm ${settings.hideShorts ? "btn-primary" : ""}`}
               onClick={() => update("hide_shorts", settings.hideShorts ? "false" : "true")}
             >
@@ -318,15 +321,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Preferred Video Quality</div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <div className="setting-row-meta">
+              <div className="setting-row-title">Preferred Video Quality</div>
+              <div className="setting-row-desc">
                 Default resolution used when starting playback.
               </div>
             </div>
-            <div style={{ display: "flex", gap: 6 }}>
+            <div className="glass-segment" role="group" aria-label="Preferred video quality">
               {["1080", "720", "480", "360"].map((q) => (
                 <button
+                  type="button"
                   key={q}
                   className={`btn btn-sm mono ${settings.defaultQuality === q ? "btn-primary" : ""}`}
                   onClick={() => update("default_quality", q)}
@@ -338,15 +342,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Channel Cooling-Off Delay</div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <div className="setting-row-meta">
+              <div className="setting-row-title">Channel Cooling-Off Delay</div>
+              <div className="setting-row-desc">
                 Wait time before newly added channels appear in your feed.
               </div>
             </div>
-            <div style={{ display: "flex", gap: 6 }}>
+            <div className="glass-segment" role="group" aria-label="Channel cooling-off delay">
               {DELAY_OPTIONS.map((opt) => (
                 <button
+                  type="button"
                   key={opt.ms}
                   className={`btn btn-sm ${settings.activationDelayMs === opt.ms ? "btn-primary" : ""}`}
                   onClick={() => update("activation_delay_ms", String(opt.ms))}
@@ -362,13 +367,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="panel">
         <div className="panel-title">Channel Categorisation</div>
         <div className="list-row">
-          <div>
-            <div style={{ fontSize: 13.5, fontWeight: 500 }}>Enable Channel Categorisation</div>
-            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+          <div className="setting-row-meta">
+            <div className="setting-row-title">Enable Channel Categorisation</div>
+            <div className="setting-row-desc">
               Organise channels into categories and filter your feed. Turning this off keeps your saved categories.
             </div>
           </div>
           <button
+            type="button"
             className={`btn btn-sm ${settings.categorisationEnabled ? "btn-primary" : ""}`}
             onClick={async () => {
               let next = await bridge.setCategorisationEnabled(!settings.categorisationEnabled);
@@ -493,8 +499,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <div className="panel">
         <div className="panel-title">
-          <Lock size={12} style={{ display: "inline", marginRight: 6 }} />
-          Channel Lock
+          <span className="panel-title-inline">
+            <Lock size={12} />
+            Channel Lock
+          </span>
         </div>
         <p style={{ fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 12 }}>
           Require a password before adding or removing channels. Leave the new password blank to
@@ -526,17 +534,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       <div className="panel">
-        <div className="panel-title">Data & Backup</div>
+        <div className="panel-title">Data &amp; Backup</div>
         <div className="row-list">
           <div className="list-row">
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Subscriptions & Playlists</div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <div className="setting-row-meta">
+              <div className="setting-row-title">Subscriptions &amp; Playlists</div>
+              <div className="setting-row-desc">
                 Export or restore your channels and playlists as a portable backup file.
               </div>
             </div>
             <div style={{ display: "flex", gap: 8 }}>
-              <button className="btn btn-sm" onClick={handleExport}>
+              <button type="button" className="btn btn-sm" onClick={handleExport}>
                 <Download size={13} /> Export
               </button>
               <label className="btn btn-sm" style={{ cursor: "pointer" }}>
@@ -558,13 +566,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="row-list">
           <div className="list-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <div style={{ fontSize: 13.5, fontWeight: 500 }}>
+              <div className="setting-row-meta">
+                <div className="setting-row-title">
                   {updateInfo?.available && updateInfo.version
                     ? `Update available: v${updateInfo.version}`
                     : "Automatic In-App Updates"}
                 </div>
-                <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                <div className="setting-row-desc">
                   {updateInfo?.available
                     ? "Download and install the signed update, then restart automatically."
                     : "Check GitHub Releases for newer versions of SelectTube."}
@@ -594,21 +602,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
             {updateInfo?.available && (
-              <ul
-                style={{
-                  margin: 0,
-                  padding: "10px 12px 10px 26px",
-                  borderRadius: 7,
-                  background: "var(--surface-2)",
-                  border: "1px solid var(--hairline)",
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                  color: "var(--text-secondary)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 5,
-                }}
-              >
+              <ul className="update-notes-list">
                 {parseUpdateNotes(updateInfo.body).map((line, idx) => (
                   <li key={idx}>{line}</li>
                 ))}

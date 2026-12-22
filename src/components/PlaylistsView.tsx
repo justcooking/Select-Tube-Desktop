@@ -222,7 +222,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+      <div className="playlists-grid">
         <div className="panel">
           <div className="panel-title">Curated YouTube Playlists</div>
           <form onSubmit={handleAddYouTubePlaylist} style={{ display: "flex", gap: 8, marginBottom: 12 }}>
@@ -246,9 +246,11 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
             ) : (
               youtubePlaylists.map((pl) => {
                 const pending = pl.activatesAt > now;
+                const isSelected = selectedYtPlaylist?.playlistId === pl.playlistId;
                 return (
-                  <div key={pl.playlistId} className="list-row">
+                  <div key={pl.playlistId} className={`list-row${isSelected ? " active" : ""}`}>
                     <button
+                      type="button"
                       style={{ flex: 1, textAlign: "left", minWidth: 0 }}
                       onClick={() => openYouTubePlaylist(pl)}
                     >
@@ -257,16 +259,18 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                         {pl.channelName || "YouTube"} · {pl.videoCount} videos
                       </div>
                     </button>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div className="channel-row-controls">
                       {pending && (
                         <span className="pending-pill mono">
                           <Clock size={11} /> {formatCountdown(pl.activatesAt - now)}
                         </span>
                       )}
                       <button
+                        type="button"
                         className="btn btn-ghost btn-sm"
                         onClick={() => handleRemoveYouTubePlaylist(pl.playlistId)}
                         title={pending ? "Cancel Pending Playlist" : "Remove Playlist"}
+                        aria-label={pending ? "Cancel Pending Playlist" : "Remove Playlist"}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -299,33 +303,40 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                 No local playlists yet.
               </div>
             ) : (
-              localPlaylists.map((lp) => (
-                <div key={lp.id} className="list-row">
-                  <button
-                    style={{ flex: 1, textAlign: "left" }}
-                    onClick={() => openLocalPlaylist(lp)}
-                  >
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>{lp.name}</div>
-                    <div className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                      {lp.videoCount} saved videos
-                    </div>
-                  </button>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={async () => {
-                      await bridge.deleteLocalPlaylist(lp.id);
-                      if (selectedLocalId === lp.id) {
-                        setSelectedTitle(null);
-                        setSelectedLocalId(null);
-                        setVideos([]);
-                      }
-                      await onRefreshPlaylists();
-                    }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ))
+              localPlaylists.map((lp) => {
+                const isSelected = selectedLocalId === lp.id;
+                return (
+                  <div key={lp.id} className={`list-row${isSelected ? " active" : ""}`}>
+                    <button
+                      type="button"
+                      style={{ flex: 1, textAlign: "left", minWidth: 0 }}
+                      onClick={() => openLocalPlaylist(lp)}
+                    >
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>{lp.name}</div>
+                      <div className="mono" style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                        {lp.videoCount} saved videos
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      title="Delete local playlist"
+                      aria-label={`Delete ${lp.name}`}
+                      onClick={async () => {
+                        await bridge.deleteLocalPlaylist(lp.id);
+                        if (selectedLocalId === lp.id) {
+                          setSelectedTitle(null);
+                          setSelectedLocalId(null);
+                          setVideos([]);
+                        }
+                        await onRefreshPlaylists();
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                );
+              })
             )}
           </div>
         </div>
@@ -338,20 +349,19 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              marginBottom: 12,
+              marginBottom: 14,
               gap: 10,
               flexWrap: "wrap",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
               <ListVideo size={16} />
-              <span style={{ fontSize: 15, fontWeight: 600 }}>{selectedTitle}</span>
-              <span className="mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                ({videos.length})
-              </span>
+              <span style={{ fontSize: 15.5, fontWeight: 600 }}>{selectedTitle}</span>
+              <span className="pending-pill mono">{videos.length}</span>
             </div>
             {videos.length > 0 && canPlaySelected && (
               <button
+                type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => onPlayVideo(videos[0], videos.slice(1))}
               >
@@ -370,6 +380,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                 </div>
               </div>
               <button
+                type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => saveResolvedYouTubePlaylist(selectedYtPlaylist)}
               >
@@ -388,6 +399,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                 </div>
               </div>
               <button
+                type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => handleRemoveYouTubePlaylist(savedMatch.playlistId)}
               >
@@ -414,6 +426,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                   }}
                 >
                   <button
+                    type="button"
                     style={{
                       flex: 1,
                       display: "flex",
@@ -429,6 +442,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                     onMouseLeave={cancelScheduledPrefetch}
                     onClick={() => handleTrackPlay(v, videos.slice(idx + 1))}
                   >
+                    <span className="playlist-track-index mono">{idx + 1}</span>
                     {(() => {
                       const hist = historyMap?.get(v.videoId);
                       const progress = calculateWatchProgress(
@@ -436,22 +450,11 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                         hist?.durationMs ?? 0
                       );
                       return (
-                        <div
-                          style={{
-                            position: "relative",
-                            width: 88,
-                            height: 50,
-                            borderRadius: 5,
-                            overflow: "hidden",
-                            flexShrink: 0,
-                            background: "var(--surface-2)",
-                          }}
-                        >
+                        <div className="playlist-track-thumb">
                           <img
                             src={v.thumbnailUrl}
                             alt={v.title}
                             className={progress.isWatched ? "thumb-dimmed" : undefined}
-                            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                           />
                           <VideoThumbnailOverlay progress={progress} />
                         </div>
@@ -475,9 +478,10 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                       </div>
                     </div>
                   </button>
-                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <div className="channel-row-controls">
                     {canPlaySelected ? (
                       <button
+                        type="button"
                         className="btn btn-ghost btn-sm"
                         title="More options"
                         onClick={(e) => onOpenVideoMenu(v, e)}
@@ -489,7 +493,9 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                     )}
                     {selectedLocalId && (
                       <button
+                        type="button"
                         className="btn btn-ghost btn-sm"
+                        title="Remove from playlist"
                         onClick={() => removeLocalVideo(v.videoId)}
                       >
                         <Trash2 size={13} />

@@ -166,11 +166,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                 <div key={ch.channelId} className="list-row">
                   <button
                     type="button"
+                    className="channel-row-btn"
                     onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
-                    style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left" }}
                   >
                     <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
                       <div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                         {ch.handle || ch.channelId}
@@ -178,6 +178,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                     </div>
                   </button>
                   <button
+                    type="button"
                     className={`btn btn-sm ${exists ? "" : "btn-primary"}`}
                     disabled={exists}
                     onClick={() => handleAddChannel(ch)}
@@ -199,18 +200,18 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
               <div key={ch.channelId} className="list-row">
                 <button
                   type="button"
+                  className="channel-row-btn"
                   onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
-                  style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left" }}
                 >
                   <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13.5, fontWeight: 500 }}>{ch.name}</div>
                     <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
                       {ch.handle || ch.channelId}
                     </div>
                   </div>
                 </button>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div className="channel-row-controls">
                   <CategorySelect
                     categories={categories}
                     value={ch.categoryId ?? null}
@@ -224,9 +225,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                     <Clock size={12} /> {formatCountdown(ch.activatesAt - now)}
                   </span>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => handleRemoveChannel(ch.channelId)}
                     title="Cancel Pending Channel"
+                    aria-label={`Cancel pending channel ${ch.name}`}
                   >
                     <Trash2 size={14} />
                   </button>
@@ -249,8 +252,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
               <div key={ch.channelId} className="list-row">
                 <button
                   type="button"
+                  className="channel-row-btn"
                   onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
-                  style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", flex: 1, minWidth: 0 }}
                 >
                   <ChannelAvatar src={ch.thumbnailUrl} name={ch.name} />
                   <div style={{ minWidth: 0 }}>
@@ -260,7 +263,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                     </div>
                   </div>
                 </button>
-                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <div className="channel-row-controls">
                   <CategorySelect
                     categories={categories}
                     value={ch.categoryId ?? null}
@@ -271,16 +274,20 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                     }}
                   />
                   <button
+                    type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => onOpenChannelDetails(ch.channelId, ch.name)}
                     title="Open Channel"
+                    aria-label={`Open ${ch.name}`}
                   >
                     <ExternalLink size={13} />
                   </button>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => handleRemoveChannel(ch.channelId)}
                     title="Unsubscribe"
+                    aria-label={`Unsubscribe from ${ch.name}`}
                   >
                     <Trash2 size={14} />
                   </button>
