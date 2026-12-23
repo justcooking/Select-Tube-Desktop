@@ -56,6 +56,7 @@ import { PlayerScrubber } from "./PlayerScrubber";
 import { PlaybackSpeedDial } from "./PlaybackSpeedDial";
 import { MiniPlayer } from "./MiniPlayer";
 import { AudioOnlyStage } from "./AudioOnlyStage";
+import { FullscreenTitlePill } from "./FullscreenTitlePill";
 
 const shaka: ShakaNamespace =
   (shakaModule as unknown as { default?: ShakaNamespace }).default ?? shakaModule;
@@ -1222,23 +1223,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                     <span>Mini</span>
                   </button>
                   {!showAudioDesk && (
-                    <div className="cinema-title-chip">
-                      <span className="cinema-title-text">
-                        {resolved?.title ?? video.title}
-                      </span>
-                      <span className="cinema-sep">·</span>
-                      {activeChannelId && onOpenChannel ? (
-                        <button
-                          type="button"
-                          className="cinema-channel-link"
-                          onClick={() => onOpenChannel(activeChannelId, activeChannelName)}
-                        >
-                          {activeChannelName}
-                        </button>
-                      ) : (
-                        <span className="cinema-channel-text">{activeChannelName}</span>
-                      )}
-                    </div>
+                    <FullscreenTitlePill
+                      title={resolved?.title ?? video.title}
+                      channelName={activeChannelName}
+                      channelId={activeChannelId}
+                      isFullscreen={isFullscreen}
+                      controlsHidden={fsControlsHidden}
+                      onOpenChannel={onOpenChannel}
+                    />
                   )}
                 </div>
 
