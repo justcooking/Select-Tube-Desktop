@@ -1005,11 +1005,55 @@ fn video_codec_rank(codecs: &str) -> u8 {
     }
 }
 
+fn extract_sidecar_error(body: &str) -> Option<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = v.get("error").and_then(|x| x.as_str()) {
+            let trimmed = msg.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_structured_availability_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "live_stream_offline",
+        "premieres in",
+        "live event will begin",
+        "scheduled for",
+        "join_membership",
+        "members-only",
+        "members only",
+        "requires payment",
+        "paid content",
+        "age_restricted",
+        "age-restricted",
+        "confirm your age",
+        "login_required",
+        "sign in to confirm",
+        "geo_restricted",
+        "not available in your country",
+        "blocked it in your country",
+        "private_video",
+        "video_unavailable",
+        "private video",
+        "removed by the uploader",
+        "this video is unavailable",
+        "account associated with this video has been terminated",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 pub async fn resolve_video_stream(
     sidecar: &SidecarManager,
     video_id: &str,
 ) -> Result<(ResolvedVideoStream, Duration), String> {
     let vid = video_id.trim();
+    let mut captured_sidecar_error: Option<String> = None;
 
     if let Some(port) = sidecar.wait_port().await {
         let url = format!(
@@ -1034,10 +1078,14 @@ pub async fn resolve_video_stream(
                 }
             }
             Ok(resp) => {
+                let text = resp.text().await.unwrap_or_default();
+                let parsed = extract_sidecar_error(&text);
                 #[cfg(debug_assertions)]
-                {
-                    let text = resp.text().await.unwrap_or_default();
-                    eprintln!("[selecttube] extractor HTTP error for {}: {}", vid, text);
+                eprintln!("[selecttube] extractor HTTP error for {}: {}", vid, text);
+                if let Some(msg) = parsed {
+                    if is_structured_availability_error(&msg) {
+                        captured_sidecar_error = Some(msg);
+                    }
                 }
             }
             Err(e) => {
@@ -1052,7 +1100,11 @@ pub async fn resolve_video_stream(
         Err(e) => {
             #[cfg(debug_assertions)]
             eprintln!("[selecttube] playback resolution failed for {}: {}", vid, e);
-            Err("Unable to play this video right now. Please try again.".to_string())
+            if let Some(structured) = captured_sidecar_error {
+                Err(structured)
+            } else {
+                Err("Unable to play this video right now. Please try again.".to_string())
+            }
         }
     }
 }

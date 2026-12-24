@@ -29,6 +29,7 @@ export const FullscreenTitlePill: React.FC<FullscreenTitlePillProps> = ({
 
   const collapsedWRef = useRef<number>(0);
   const resetTimerRef = useRef<number | null>(null);
+  const pointerInsideRef = useRef<boolean>(false);
 
   const clearResetTimer = useCallback(() => {
     if (resetTimerRef.current !== null) {
@@ -61,10 +62,20 @@ export const FullscreenTitlePill: React.FC<FullscreenTitlePillProps> = ({
     const expandedLayer = expandedLayerRef.current;
     if (!anchor || !shell || !collapsedLayer || !titleEl || !expandedLayer) return;
 
-    // Live ground-truth check: if the rendered title isn't truncated, do nothing
-    const titleTruncated = titleEl.scrollWidth > titleEl.clientWidth + 1;
-    const rowTruncated = collapsedLayer.scrollWidth > collapsedLayer.clientWidth + 1;
-    if (!titleTruncated && !rowTruncated) return;
+    // Live ground-truth check (including exact subpixel Range width for emojis / CJK / font metrics)
+    let rangeTruncated = false;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(titleEl);
+      const naturalTitleW = range.getBoundingClientRect().width;
+      const renderedTitleW = titleEl.getBoundingClientRect().width;
+      rangeTruncated = naturalTitleW > renderedTitleW + 0.2;
+    } catch {
+      rangeTruncated = false;
+    }
+    const titleTruncated = titleEl.scrollWidth > titleEl.clientWidth;
+    const rowTruncated = collapsedLayer.scrollWidth > collapsedLayer.clientWidth;
+    if (!rangeTruncated && !titleTruncated && !rowTruncated) return;
 
     const anchorRect = anchor.getBoundingClientRect();
     const collapsedW = Math.ceil(anchorRect.width);
@@ -133,6 +144,25 @@ export const FullscreenTitlePill: React.FC<FullscreenTitlePillProps> = ({
     }, 240);
   }, [clearResetTimer, collapseImmediate, expanded]);
 
+  const onShellEnter = useCallback(() => {
+    pointerInsideRef.current = true;
+    handleEnter();
+  }, [handleEnter]);
+
+  const onShellMove = useCallback(() => {
+    if (!pointerInsideRef.current) {
+      pointerInsideRef.current = true;
+    }
+    if (!expanded) {
+      handleEnter();
+    }
+  }, [expanded, handleEnter]);
+
+  const onShellLeave = useCallback(() => {
+    pointerInsideRef.current = false;
+    handleLeave();
+  }, [handleLeave]);
+
   useEffect(() => {
     if (controlsHidden && expanded) {
       collapseImmediate();
@@ -141,7 +171,13 @@ export const FullscreenTitlePill: React.FC<FullscreenTitlePillProps> = ({
 
   useEffect(() => {
     collapseImmediate();
-  }, [title, channelName, collapseImmediate]);
+    if (pointerInsideRef.current) {
+      const raf = window.requestAnimationFrame(() => {
+        if (pointerInsideRef.current) handleEnter();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [title, channelName, collapseImmediate, handleEnter]);
 
   useEffect(() => clearResetTimer, [clearResetTimer]);
 
@@ -170,8 +206,9 @@ export const FullscreenTitlePill: React.FC<FullscreenTitlePillProps> = ({
         ref={shellRef}
         className={`fs-title-shell ${expanded ? "expanded" : ""}`}
         style={{ zIndex: expanded ? 35 : 2 }}
-        onMouseEnter={handleEnter}
-        onMouseLeave={handleLeave}
+        onMouseEnter={onShellEnter}
+        onMouseMove={onShellMove}
+        onMouseLeave={onShellLeave}
       >
         {/* Layer 1: Collapsed single-line pill */}
         <div ref={collapsedLayerRef} className="fs-title-layer fs-title-layer-collapsed">

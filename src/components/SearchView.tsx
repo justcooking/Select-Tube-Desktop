@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { Channel, VideoFeedItem, WatchHistoryItem } from "../types";
 import { bridge } from "../lib/bridge";
+import { translateError } from "../lib/errors";
 import { formatPlayerTime, formatRelativeDate } from "../lib/format";
 import { calculateWatchProgress } from "../lib/watchProgress";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
@@ -75,7 +76,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
         setResults([]);
-        setError(err instanceof Error ? err.message : "Search failed. Please try again.");
+        setError(translateError(err, "search").message);
       } finally {
         if (seq === requestSeqRef.current) {
           setLoading(false);

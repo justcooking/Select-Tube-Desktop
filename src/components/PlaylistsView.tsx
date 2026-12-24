@@ -19,6 +19,7 @@ import type {
   YouTubePlaylist,
 } from "../types";
 import { bridge } from "../lib/bridge";
+import { translateError } from "../lib/errors";
 import { formatCountdown, formatPlayerTime } from "../lib/format";
 import { calculateWatchProgress } from "../lib/watchProgress";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
@@ -78,7 +79,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
         setVideos(resolved.videos);
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(translateError(err, "playlist").message);
       })
       .finally(() => {
         setLoading(false);
@@ -127,7 +128,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
       setVideos(resolved.videos);
       saveResolvedYouTubePlaylist(resolved);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(translateError(err, "playlist").message);
     } finally {
       setLoading(false);
     }
@@ -151,7 +152,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
       setSelectedYtPlaylist(resolved);
       setVideos(resolved.videos);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(translateError(err, "playlist").message);
     } finally {
       setLoading(false);
     }

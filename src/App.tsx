@@ -33,6 +33,7 @@ import type {
   YouTubePlaylist,
 } from "./types";
 import { bridge, isTauri } from "./lib/bridge";
+import { translateError } from "./lib/errors";
 import { formatCountdown, formatPlayerTime, formatRelativeDate } from "./lib/format";
 import {
   buildCategoryModeOptions,
@@ -739,10 +740,10 @@ export const App: React.FC = () => {
           thumbnailUrl: info.thumbnailUrl,
           adding: false,
         });
-      } catch {
+      } catch (err) {
         setLinkGate({
           kind: "error",
-          message: "Could not load that video link. Check the URL and try again.",
+          message: translateError(err, "link").message,
         });
       }
     },
@@ -777,10 +778,10 @@ export const App: React.FC = () => {
         await refreshChannels();
         setLinkGate({ kind: "none" });
         flashAppToast(`"${channelName}" added to cooling-off`);
-      } catch {
+      } catch (err) {
         setLinkGate({
           kind: "error",
-          message: "Failed to add channel. Please try again.",
+          message: translateError(err, "channel").message,
         });
       }
     };
@@ -1690,11 +1691,7 @@ export const App: React.FC = () => {
               await bridge.installUpdate();
             } catch (err) {
               setInstallingUpdate(false);
-              setUpdateError(
-                err instanceof Error
-                  ? err.message
-                  : "Update failed. Please try again in a moment."
-              );
+              setUpdateError(translateError(err, "update").message);
             }
           }}
         />

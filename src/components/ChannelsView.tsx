@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Clock, ExternalLink, Loader2, Lock, Plus, Search, Trash2 } from "lucide-react";
 import type { Category, Channel, ResolvedChannel } from "../types";
 import { bridge } from "../lib/bridge";
+import { translateError } from "../lib/errors";
 import { formatCountdown } from "../lib/format";
 import { CategorySelect } from "./CategorySelect";
 
@@ -84,7 +85,7 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(translateError(err, "channel").message);
     } finally {
       setSearching(false);
     }

@@ -9,6 +9,7 @@ import type {
   UpdateInfo,
 } from "../types";
 import { bridge } from "../lib/bridge";
+import { translateError } from "../lib/errors";
 import { parseUpdateNotes } from "./UpdateModal";
 
 interface SettingsViewProps {
@@ -77,7 +78,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setMessage(`You are on the latest version (v${info.currentVersion}).`);
       }
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
+      setMessage(translateError(err, "update").message);
     } finally {
       setCheckingUpdate(false);
     }
@@ -89,7 +90,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       await bridge.installUpdate();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
+      setMessage(translateError(err, "update").message);
       setInstallingUpdate(false);
     }
   };
@@ -107,7 +108,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       await onCategoriesChanged();
       setMessage(null);
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
+      setMessage(translateError(err, "settings").message);
     }
   };
 
@@ -117,7 +118,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setDeleteConfirmationId(null);
       await onCategoriesChanged();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
+      setMessage(translateError(err, "settings").message);
     }
   };
 
@@ -137,7 +138,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEditingCategoryId(null);
       await onCategoriesChanged();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
+      setMessage(translateError(err, "settings").message);
     }
   };
 
@@ -242,7 +243,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         next.hasPassword ? "Lock password saved." : "Password lock removed."
       );
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
+      setMessage(translateError(err, "settings").message);
     }
   };
 

@@ -135,11 +135,16 @@ pub struct BackupBundle {
 
 pub fn init_db(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create app data directory: {}", e))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            eprintln!("[selecttube] create app data dir error: {}", e);
+            "Could not prepare local storage. Please restart the app.".to_string()
+        })?;
     }
 
-    let conn = Connection::open(path).map_err(|e| format!("Failed to open SQLite db: {}", e))?;
+    let conn = Connection::open(path).map_err(|e| {
+        eprintln!("[selecttube] open database error: {}", e);
+        "Could not open local storage. Please restart the app.".to_string()
+    })?;
     conn.execute_batch(
         "
         PRAGMA foreign_keys = ON;
@@ -208,19 +213,28 @@ pub fn init_db(path: &Path) -> Result<Connection, String> {
         );
         ",
     )
-    .map_err(|e| format!("Failed to initialize SQLite schema: {}", e))?;
+    .map_err(|e| {
+        eprintln!("[selecttube] init schema error: {}", e);
+        "Could not initialize local storage. Please restart the app.".to_string()
+    })?;
 
     let has_category_id = {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(channels)")
-            .map_err(|e| format!("Failed to inspect channels schema: {}", e))?;
+        let mut stmt = conn.prepare("PRAGMA table_info(channels)").map_err(|e| {
+            eprintln!("[selecttube] inspect channels schema error: {}", e);
+            "Could not initialize local storage. Please restart the app.".to_string()
+        })?;
         let columns = stmt
             .query_map([], |row| row.get::<_, String>(1))
-            .map_err(|e| format!("Failed to inspect channels schema: {}", e))?;
+            .map_err(|e| {
+                eprintln!("[selecttube] inspect channels schema error: {}", e);
+                "Could not initialize local storage. Please restart the app.".to_string()
+            })?;
         let mut found = false;
         for column in columns {
-            if column.map_err(|e| format!("Failed to inspect channels schema: {}", e))?
-                == "category_id"
+            if column.map_err(|e| {
+                eprintln!("[selecttube] inspect channels schema error: {}", e);
+                "Could not initialize local storage. Please restart the app.".to_string()
+            })? == "category_id"
             {
                 found = true;
                 break;
@@ -233,7 +247,10 @@ pub fn init_db(path: &Path) -> Result<Connection, String> {
             "ALTER TABLE channels ADD COLUMN category_id TEXT DEFAULT NULL",
             [],
         )
-        .map_err(|e| format!("Failed to add channel category column: {}", e))?;
+        .map_err(|e| {
+            eprintln!("[selecttube] add channel category column error: {}", e);
+            "Could not update local storage. Please restart the app.".to_string()
+        })?;
     }
 
     // Non-destructive migration for existing databases lacking playlists.activates_at
@@ -262,7 +279,10 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![key, value],
     )
-    .map_err(|e| format!("Failed to update setting {}: {}", key, e))?;
+    .map_err(|e| {
+        eprintln!("[selecttube] update setting {} error: {}", key, e);
+        "Could not save setting right now. Please try again.".to_string()
+    })?;
 
     // Permanent anti-bypass latch: once onboarding completes, immediate activation is never re-armed
     if key == "onboarding_completed" && value == "true" {
@@ -278,7 +298,10 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
 
 pub fn delete_setting(conn: &Connection, key: &str) -> Result<(), String> {
     conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])
-        .map_err(|e| format!("Failed to delete setting {}: {}", key, e))?;
+        .map_err(|e| {
+            eprintln!("[selecttube] delete setting {} error: {}", key, e);
+            "Could not save setting right now. Please try again.".to_string()
+        })?;
     Ok(())
 }
 
@@ -410,7 +433,10 @@ pub fn create_category(
             category.created_at
         ],
     )
-    .map_err(|e| format!("Failed to create category: {}", e))?;
+    .map_err(|e| {
+        eprintln!("[selecttube] create category error: {}", e);
+        "Could not save category right now. Please try again.".to_string()
+    })?;
     Ok(category)
 }
 
@@ -570,7 +596,10 @@ pub fn add_channel(
             thumbnail_url = COALESCE(excluded.thumbnail_url, channels.thumbnail_url)",
         params![channel_id, name, handle, thumbnail_url, now, activates_at],
     )
-    .map_err(|e| format!("Failed to save channel: {}", e))?;
+    .map_err(|e| {
+        eprintln!("[selecttube] save channel error: {}", e);
+        "Could not save channel right now. Please try again.".to_string()
+    })?;
 
     let category_id = conn
         .query_row(

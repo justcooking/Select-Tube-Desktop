@@ -134,7 +134,10 @@ fn proxy_channel_avatar(sidecar: &SidecarManager, mut ch: Channel) -> Channel {
 
 #[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     Ok(db::load_settings(&conn))
 }
 
@@ -146,7 +149,10 @@ fn update_setting(
     value: String,
 ) -> Result<AppSettings, String> {
     let settings = {
-        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
         db::set_setting(&conn, &key, &value)?;
         db::load_settings(&conn)
     };
@@ -158,7 +164,10 @@ fn update_setting(
 
 #[tauri::command]
 fn get_categories(state: State<'_, AppState>) -> Result<Vec<Category>, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::list_categories(&conn)
 }
 
@@ -168,7 +177,10 @@ fn create_category(
     name: String,
     parent_id: Option<String>,
 ) -> Result<Category, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::create_category(&conn, &name, parent_id.as_deref())
 }
 
@@ -178,13 +190,19 @@ fn rename_category(
     id: String,
     name: String,
 ) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::rename_category(&conn, &id, &name)
 }
 
 #[tauri::command]
 fn delete_category(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let mut conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let mut conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::delete_category(&mut conn, &id)
 }
 
@@ -194,7 +212,10 @@ fn assign_channel_category(
     channel_id: String,
     category_id: Option<String>,
 ) -> Result<(), String> {
-    let mut conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let mut conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::assign_channels_category(&mut conn, &[channel_id], category_id.as_deref())
 }
 
@@ -204,7 +225,10 @@ fn assign_channels_category(
     channel_ids: Vec<String>,
     category_id: Option<String>,
 ) -> Result<(), String> {
-    let mut conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let mut conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::assign_channels_category(&mut conn, &channel_ids, category_id.as_deref())
 }
 
@@ -213,7 +237,10 @@ fn set_categorisation_enabled(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<AppSettings, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::set_categorisation_enabled(&conn, enabled)?;
     Ok(db::load_settings(&conn))
 }
@@ -223,7 +250,10 @@ fn set_selected_category_id(
     state: State<'_, AppState>,
     category_id: Option<String>,
 ) -> Result<AppSettings, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::set_selected_category_id(&conn, category_id.as_deref())?;
     Ok(db::load_settings(&conn))
 }
@@ -234,7 +264,10 @@ fn set_lock_password(
     current_password: Option<String>,
     new_password: Option<String>,
 ) -> Result<AppSettings, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     if let Some(existing_hash) = db::get_password_hash(&conn) {
         let provided = current_password.unwrap_or_default();
         if !security::verify_password(&provided, &existing_hash) {
@@ -257,7 +290,10 @@ fn set_lock_password(
 
 #[tauri::command]
 fn verify_lock_password(state: State<'_, AppState>, password: String) -> Result<bool, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     match db::get_password_hash(&conn) {
         Some(hash) => Ok(security::verify_password(&password, &hash)),
         None => Ok(true),
@@ -268,7 +304,10 @@ fn verify_lock_password(state: State<'_, AppState>, password: String) -> Result<
 async fn list_channels(state: State<'_, AppState>) -> Result<Vec<Channel>, String> {
     let _ = state.sidecar.wait_port().await;
     let channels = {
-        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
         db::list_channels(&conn)?
     };
     Ok(channels
@@ -286,7 +325,10 @@ fn add_channel(
     thumbnail_url: Option<String>,
     immediate: Option<bool>,
 ) -> Result<Channel, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     let normalized_thumb = thumbnail_url
         .as_deref()
         .and_then(youtube::normalize_avatar_url);
@@ -303,13 +345,19 @@ fn add_channel(
 
 #[tauri::command]
 fn remove_channel(state: State<'_, AppState>, channel_id: String) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::remove_channel(&conn, &channel_id)
 }
 
 #[tauri::command]
 fn list_youtube_playlists(state: State<'_, AppState>) -> Result<Vec<YouTubePlaylist>, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::list_youtube_playlists(&conn)
 }
 
@@ -318,31 +366,46 @@ fn add_youtube_playlist(
     state: State<'_, AppState>,
     playlist: YouTubePlaylist,
 ) -> Result<YouTubePlaylist, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::add_youtube_playlist(&conn, &playlist)
 }
 
 #[tauri::command]
 fn remove_youtube_playlist(state: State<'_, AppState>, playlist_id: String) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::remove_youtube_playlist(&conn, &playlist_id)
 }
 
 #[tauri::command]
 fn list_local_playlists(state: State<'_, AppState>) -> Result<Vec<LocalPlaylist>, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::list_local_playlists(&conn)
 }
 
 #[tauri::command]
 fn create_local_playlist(state: State<'_, AppState>, name: String) -> Result<LocalPlaylist, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::create_local_playlist(&conn, &name)
 }
 
 #[tauri::command]
 fn delete_local_playlist(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::delete_local_playlist(&conn, &id)
 }
 
@@ -351,7 +414,10 @@ fn add_video_to_local_playlist(
     state: State<'_, AppState>,
     item: LocalPlaylistVideo,
 ) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::add_video_to_local_playlist(&conn, &item)
 }
 
@@ -361,7 +427,10 @@ fn remove_video_from_local_playlist(
     playlist_id: String,
     video_id: String,
 ) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::remove_video_from_local_playlist(&conn, &playlist_id, &video_id)
 }
 
@@ -370,7 +439,10 @@ fn list_local_playlist_videos(
     state: State<'_, AppState>,
     playlist_id: String,
 ) -> Result<Vec<LocalPlaylistVideo>, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::list_local_playlist_videos(&conn, &playlist_id)
 }
 
@@ -379,7 +451,10 @@ fn upsert_watch_history(
     state: State<'_, AppState>,
     item: WatchHistoryItem,
 ) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::upsert_watch_history(&conn, &item)
 }
 
@@ -388,31 +463,46 @@ fn list_watch_history(
     state: State<'_, AppState>,
     limit: Option<i64>,
 ) -> Result<Vec<WatchHistoryItem>, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::list_watch_history(&conn, limit.unwrap_or(100))
 }
 
 #[tauri::command]
 fn remove_watch_history_item(state: State<'_, AppState>, video_id: String) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::remove_watch_history_item(&conn, &video_id)
 }
 
 #[tauri::command]
 fn clear_watch_history(state: State<'_, AppState>) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::clear_watch_history(&conn)
 }
 
 #[tauri::command]
 fn export_backup(state: State<'_, AppState>) -> Result<BackupBundle, String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::export_backup(&conn)
 }
 
 #[tauri::command]
 fn import_backup(state: State<'_, AppState>, bundle: BackupBundle) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
     db::import_backup(&conn, &bundle)
 }
 
@@ -448,7 +538,10 @@ async fn search_curated_videos(
     target_channel_id: Option<String>,
 ) -> Result<Vec<VideoFeedItem>, String> {
     let (channels, hide_shorts) = {
-        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
         let settings = db::load_settings(&conn);
         let list = db::list_channels(&conn)?;
         (list, settings.hide_shorts)
@@ -559,7 +652,10 @@ async fn prefetch_video_stream(state: State<'_, AppState>, video_id: String) -> 
 #[tauri::command]
 async fn fetch_all_feeds(state: State<'_, AppState>) -> Result<Vec<VideoFeedItem>, String> {
     let (active_channels, broken_avatar_ids, hide_shorts) = {
-        let conn = state.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let conn = state.db.lock().map_err(|_| {
+        eprintln!("[selecttube] database lock poisoned");
+        "Database is temporarily busy. Please try again.".to_string()
+    })?;
         let settings = db::load_settings(&conn);
         let now = db::now_ms();
         let all = db::list_channels(&conn)?;
@@ -632,19 +728,37 @@ fn set_pip_mode(
     if enabled {
         window
             .set_min_size(Some(Size::Logical(LogicalSize::new(360.0, 202.0))))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                eprintln!("[selecttube] set_min_size error: {}", e);
+                "Could not resize window right now.".to_string()
+            })?;
         window
             .set_size(Size::Logical(LogicalSize::new(448.0, 252.0)))
-            .map_err(|e| e.to_string())?;
-        window.set_always_on_top(true).map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                eprintln!("[selecttube] set_size error: {}", e);
+                "Could not resize window right now.".to_string()
+            })?;
+        window.set_always_on_top(true).map_err(|e| {
+            eprintln!("[selecttube] set_always_on_top error: {}", e);
+            "Could not update window mode right now.".to_string()
+        })?;
     } else {
-        window.set_always_on_top(false).map_err(|e| e.to_string())?;
+        window.set_always_on_top(false).map_err(|e| {
+            eprintln!("[selecttube] set_always_on_top error: {}", e);
+            "Could not update window mode right now.".to_string()
+        })?;
         window
             .set_min_size(Some(Size::Logical(LogicalSize::new(900.0, 600.0))))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                eprintln!("[selecttube] set_min_size error: {}", e);
+                "Could not resize window right now.".to_string()
+            })?;
         window
             .set_size(Size::Logical(LogicalSize::new(1280.0, 820.0)))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                eprintln!("[selecttube] set_size error: {}", e);
+                "Could not resize window right now.".to_string()
+            })?;
     }
     let theme = state
         .db
@@ -667,8 +781,14 @@ struct UpdateInfo {
 #[tauri::command]
 async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
     let current_version = app.package_info().version.to_string();
-    let updater = app.updater().map_err(|e| e.to_string())?;
-    match updater.check().await.map_err(|e| e.to_string())? {
+    let updater = app.updater().map_err(|e| {
+        eprintln!("[selecttube] updater init error: {}", e);
+        "Couldn't check for updates right now. Please try again later.".to_string()
+    })?;
+    match updater.check().await.map_err(|e| {
+        eprintln!("[selecttube] updater check error: {}", e);
+        "Couldn't check for updates right now. Check your connection and try again.".to_string()
+    })? {
         Some(update) => Ok(UpdateInfo {
             available: true,
             current_version,
@@ -686,12 +806,21 @@ async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
 
 #[tauri::command]
 async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
-    let updater = app.updater().map_err(|e| e.to_string())?;
-    if let Some(update) = updater.check().await.map_err(|e| e.to_string())? {
+    let updater = app.updater().map_err(|e| {
+        eprintln!("[selecttube] updater init error: {}", e);
+        "Couldn't start the update right now. Please try again later.".to_string()
+    })?;
+    if let Some(update) = updater.check().await.map_err(|e| {
+        eprintln!("[selecttube] updater check error: {}", e);
+        "Couldn't download the update right now. Check your connection and try again.".to_string()
+    })? {
         update
             .download_and_install(|_, _| {}, || {})
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                eprintln!("[selecttube] updater install error: {}", e);
+                "Couldn't install the update right now. Please try again later.".to_string()
+            })?;
         app.restart();
     }
     Ok(())

@@ -3,17 +3,24 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
 
+const errorsSource = await readFile(new URL("../src/lib/errors.ts", import.meta.url), "utf8");
+const errorsJs = ts.transpileModule(errorsSource, {
+  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+const errorsUrl = `data:text/javascript;base64,${Buffer.from(errorsJs).toString("base64")}`;
+
 const source = await readFile(new URL("../src/lib/feedPaginator.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2020 },
 });
+const patchedOutput = outputText.replace('"./errors"', JSON.stringify(errorsUrl));
 const {
   FeedPaginator,
   antiClump,
   parseUploadTimestamp,
   MAX_LATEST_PER_CHANNEL,
 } = await import(
-  `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
+  `data:text/javascript;base64,${Buffer.from(patchedOutput).toString("base64")}`
 );
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);

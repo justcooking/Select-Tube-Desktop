@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ArrowRight, Check, Loader2, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import type { Channel, ResolvedChannel } from "../types";
 import { bridge } from "../lib/bridge";
+import { translateError } from "../lib/errors";
 import { BrandLogo } from "./BrandLogo";
 
 interface OnboardingViewProps {
@@ -65,7 +66,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(translateError(err, "channel").message);
     } finally {
       setSearching(false);
     }

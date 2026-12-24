@@ -1,4 +1,5 @@
 import type { ChannelTabPage, VideoFeedItem } from "../types";
+import { translateError } from "./errors";
 
 export const MAX_LATEST_PER_CHANNEL = 2;
 export const INITIAL_BATCH_SIZE = 25;
@@ -253,7 +254,7 @@ export class FeedPaginator {
           return {
             state,
             page: null as ChannelTabPage | null,
-            error: err instanceof Error ? err.message : String(err),
+            error: translateError(err, "channel").message,
           };
         }
       }
@@ -389,7 +390,7 @@ export class FeedPaginator {
             return {
               state,
               page: null as ChannelTabPage | null,
-              error: err instanceof Error ? err.message : String(err),
+              error: translateError(err, "channel").message,
             };
           }
         }

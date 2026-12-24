@@ -22,6 +22,7 @@ import type {
   WatchHistoryItem,
 } from "../types";
 import { bridge } from "../lib/bridge";
+import { translateError } from "../lib/errors";
 import { formatCountdown, formatPlayerTime, formatRelativeDate } from "../lib/format";
 import { calculateWatchProgress } from "../lib/watchProgress";
 import { cancelScheduledPrefetch, scheduleVideoPrefetch } from "../lib/prefetch";
@@ -134,7 +135,7 @@ export const ChannelDetailsView: React.FC<ChannelDetailsViewProps> = ({
         setPlaylists(page.playlists);
         setNextCursor(page.nextCursor ?? null);
       } catch (err) {
-        setTabError(err instanceof Error ? err.message : "Could not load channel content.");
+        setTabError(translateError(err, "channel").message);
       } finally {
         setLoadingTab(false);
       }

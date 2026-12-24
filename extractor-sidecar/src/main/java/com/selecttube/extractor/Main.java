@@ -19,6 +19,7 @@ import org.schabi.newpipe.extractor.channel.ChannelExtractor;
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs;
+import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.localization.DateWrapper;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistExtractor;
@@ -724,9 +725,50 @@ public final class Main {
             out.put("subtitles", subtitles);
 
             sendJson(ex, 200, out);
+        } catch (ExtractionException e) {
+            sendError(ex, 502, extractAvailabilityMessage(e));
         } catch (Exception e) {
             sendError(ex, 500, safeMessage(e));
         }
+    }
+
+    private static String extractAvailabilityMessage(Throwable t) {
+        Throwable cur = t;
+        int depth = 0;
+        String first = null;
+        while (cur != null && depth < 6) {
+            String msg = cur.getMessage();
+            if (msg != null && !msg.isBlank()) {
+                if (first == null) first = msg.trim();
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("live_stream_offline")
+                        || lower.contains("premieres in")
+                        || lower.contains("live event will begin")
+                        || lower.contains("scheduled for")
+                        || lower.contains("private_video")
+                        || lower.contains("video_unavailable")
+                        || lower.contains("private video")
+                        || lower.contains("removed by the uploader")
+                        || lower.contains("this video is unavailable")
+                        || lower.contains("age_restricted")
+                        || lower.contains("age-restricted")
+                        || lower.contains("confirm your age")
+                        || lower.contains("login_required")
+                        || lower.contains("sign in to confirm")
+                        || lower.contains("join_membership")
+                        || lower.contains("members-only")
+                        || lower.contains("members only")
+                        || lower.contains("requires payment")
+                        || lower.contains("geo_restricted")
+                        || lower.contains("not available in your country")
+                        || lower.contains("blocked it in your country")) {
+                    return msg.trim();
+                }
+            }
+            cur = cur.getCause();
+            depth++;
+        }
+        return first != null ? first : t.getClass().getSimpleName();
     }
 
     private record AudioCandidate(Map<String, Object> track, long score, boolean isOriginal, String label) {}
