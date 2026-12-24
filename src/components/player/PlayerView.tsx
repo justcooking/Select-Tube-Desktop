@@ -6,8 +6,10 @@ import type {
   ShakaTrack,
 } from "shaka-player/dist/shaka-player.compiled.js";
 import {
+  AlertCircle,
   ArrowLeft,
   AudioLines,
+  Ban,
   BookmarkPlus,
   ChevronDown,
   Clock,
@@ -17,6 +19,7 @@ import {
   Languages,
   ListMusic,
   Loader2,
+  Lock,
   Maximize,
   Minimize,
   MoreHorizontal,
@@ -32,6 +35,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from "lucide-react";
 import type {
@@ -45,6 +49,7 @@ import type {
   VideoFeedItem,
 } from "../../types";
 import { bridge } from "../../lib/bridge";
+import { translateError, type ErrorKind, type UserFacingError } from "../../lib/errors";
 import { buildDashManifest } from "../../lib/dashManifest";
 import { getOrCreateAudioGraph } from "../../lib/audioGraph";
 import {
@@ -87,6 +92,21 @@ function audioTrackDisplayLabel(track: AudioTrack): string {
   if (trimmed) return trimmed;
   if (track.languageCode?.trim()) return track.languageCode.trim().toUpperCase();
   return "Default";
+}
+
+function renderPlayerErrorIcon(kind: ErrorKind): React.ReactNode {
+  switch (kind) {
+    case "upcoming":
+      return <Clock size={20} />;
+    case "restricted":
+      return <Lock size={20} />;
+    case "unavailable":
+      return <Ban size={20} />;
+    case "network":
+      return <WifiOff size={20} />;
+    default:
+      return <AlertCircle size={20} />;
+  }
 }
 
 const INLINE_TIMESTAMP_RE = /\b((?:\d{1,2}:)?[0-5]?\d:[0-5]\d)\b/g;
@@ -237,7 +257,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const [dashFailed, setDashFailed] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<UserFacingError | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isEnded, setIsEnded] = useState(false);
@@ -490,10 +510,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         setSelectedAudioTrack(defaultAudio);
         setLoading(false);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
         recoveringRef.current = false;
-        setError("Unable to play this video right now. Please check your connection and try again.");
+        setError(translateError(err, "playback"));
         setLoading(false);
       });
 
@@ -1312,20 +1332,41 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
 
               {error && !loading && (
                 <div className="player-error-card" onClick={(e) => e.stopPropagation()}>
-                  <div style={{ fontSize: 15, fontWeight: 600 }}>Couldn&apos;t play video</div>
-                  <div style={{ fontSize: 12.5, color: "#a1a1aa", lineHeight: 1.5 }}>{error}</div>
+                  <div
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: "50%",
+                      background: "rgba(255, 255, 255, 0.08)",
+                      border: "1px solid rgba(255, 255, 255, 0.14)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#f4f4f6",
+                      marginBottom: 4,
+                    }}
+                    aria-hidden="true"
+                  >
+                    {renderPlayerErrorIcon(error.kind)}
+                  </div>
+                  <div style={{ fontSize: 15, fontWeight: 600 }}>{error.title}</div>
+                  <div style={{ fontSize: 12.5, color: "#a1a1aa", lineHeight: 1.5 }}>
+                    {error.message}
+                  </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => {
-                        recoveryAttemptsRef.current = 0;
-                        forceRefreshNextRef.current = true;
-                        setReloadToken((t) => t + 1);
-                      }}
-                    >
-                      <RotateCcw size={13} /> Retry
-                    </button>
+                    {error.canRetry && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          recoveryAttemptsRef.current = 0;
+                          forceRefreshNextRef.current = true;
+                          setReloadToken((t) => t + 1);
+                        }}
+                      >
+                        <RotateCcw size={13} /> Retry
+                      </button>
+                    )}
                     <button type="button" className="btn btn-sm" onClick={onClose}>
                       Return to Feed
                     </button>
@@ -1380,7 +1421,12 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
                         const mediaErr = e.currentTarget.error;
                         if (mediaErr && mediaErr.code === 1) return;
                         if (!triggerMidVideoRecoveryRef.current()) {
-                          setError("Playback was interrupted. Click Retry to resume.");
+                          setError({
+                            title: "Playback Interrupted",
+                            message: "Playback was interrupted. Click Retry to resume.",
+                            kind: "network",
+                            canRetry: true,
+                          });
                         }
                       }
                     }}
