@@ -1,5 +1,3 @@
-- SelectTube has a fresh Matte Glass redesign across the whole app—softer frosted surfaces, cleaner spacing, and crisper menus.
-- Choose between three looks right from Settings: Cinema Dark, pure OLED black, or Warm Paper light mode—plus a live Frost control to tune the glass effect.
-- The video player now gives you a bigger, cleaner full-width screen with a floating control bar and a neat slide-over panel for Chapters, Queue, and Info that stays out of your way until you open it.
-- Fullscreen now fills the entire window seamlessly and automatically hides the controls while you're watching; just move your mouse to bring them back.
-- Extra playback tools (like Skip Silence, Audio-Only mode, Sleep Timer, and Picture-in-Picture) are tidied into a simple menu so the player feels effortless to use.
+- Replaced raw technical error messages across the player, channels, playlists, search, links, settings, and updater with clear, plain-language explanations.
+- Added tailored error cards with icons for upcoming premieres, members-only, age-restricted, region-blocked, and unavailable videos, hiding Retry when a video isn't playable.
+- Added a smooth, zero-reflow hover-to-expand video title pill in the player so long titles unfold cleanly without shifting controls.
